@@ -2,10 +2,10 @@
 """Synchronise PRED's monthly steel and cement circulars into Supabase.
 
 The PRED index is the discovery API: document filenames are unguessable. The
-documents themselves are usually scans, so the sync first tries a PDF text
-layer and falls back to Poppler + Tesseract OCR.
+documents themselves are usually scans, so the sync uses Poppler and a vision
+model, then validates the reported rows before atomic publication.
 
-Only the seven materials with an unambiguous mapping to material_rate_monthly
+Only the seven materials with an unambiguous mapping to SOR_Monthly_Rate
 are written. Any malformed document, implausible value, or unusually large
 month-on-month movement is recorded as QUARANTINED instead of changing rates.
 """
@@ -245,7 +245,7 @@ class Supabase:
         if prefer:
             headers["Prefer"] = prefer
         body, _ = http_request(
-            f"{self.url}/rest/v1/{quote(table, safe='_')}{suffix}",
+            f"{self.url}/rest/v1/{quote(table, safe='_/')}{suffix}",
             method=method,
             headers=headers,
             data=json.dumps(payload).encode("utf-8") if payload is not None else None,
@@ -266,39 +266,6 @@ class Supabase:
             },
         )
         return rows[0] if rows else None
-
-    def next_period_start(self, material_code: str, after: date) -> date | None:
-        """The start of the period that already supersedes this one, if any.
-
-        Matters only when backfilling. A circular imported in order is the
-        newest thing in the table and stays open; one imported out of order
-        has a successor already sitting above it, and left open it would
-        overlap every period after it.
-        """
-        rows = self.rest(
-            "material_rate_monthly",
-            query={
-                "material_code": f"eq.{material_code}",
-                "effective_from": f"gt.{after.isoformat()}",
-                "select": "effective_from",
-                "order": "effective_from.asc",
-                "limit": "1",
-            },
-        )
-        return date.fromisoformat(rows[0]["effective_from"]) if rows else None
-
-    def existing_rate(self, material_code: str, before: date) -> int | None:
-        rows = self.rest(
-            "material_rate_monthly",
-            query={
-                "material_code": f"eq.{material_code}",
-                "effective_from": f"lt.{before.isoformat()}",
-                "select": "rate,effective_from",
-                "order": "effective_from.desc",
-                "limit": "1",
-            },
-        )
-        return int(float(rows[0]["rate"])) if rows else None
 
     def upload_pdf(self, path: str, pdf: bytes) -> None:
         http_request(
@@ -323,62 +290,14 @@ class Supabase:
             allowed_statuses=(201,),
         )
 
-    def close_open_periods(self, material_codes: list[str], before: date) -> None:
-        """End the currently open period for each material the day before `before`.
-
-        Keeps the table a contiguous chain -- each period ending as its
-        successor begins -- which is the convention the earlier rows already
-        follow (2024-06-21..2025-05-31, 2025-06-01..2026-04-30). Without this
-        an older open period would overlap the new one.
-        """
-        if not material_codes:
-            return
-        codes = ",".join(f'"{code}"' for code in material_codes)
-        ends = (before - timedelta(days=1)).isoformat()
-        # Two shapes of predecessor overlap the new period, and PostgREST
-        # cannot express the disjunction in one PATCH: the open-ended one that
-        # never got closed, and -- when backfilling -- a closed one whose end
-        # already reaches past the month being inserted.
-        for overlap in ("is.null", f"gte.{before.isoformat()}"):
-            self.rest(
-                "material_rate_monthly",
-                method="PATCH",
-                query={
-                    "material_code": f"in.({codes})",
-                    "effective_to": overlap,
-                    "effective_from": f"lt.{before.isoformat()}",
-                },
-                payload={"effective_to": ends},
-                prefer="return=minimal",
-                allowed_statuses=(200, 204),
-            )
-
-    def write_rates(self, rows: list[dict[str, Any]]) -> None:
+    def publish_rates(self, document: dict[str, Any]) -> None:
+        """Publish the seven current SOR rows and the audit record atomically."""
         self.rest(
-            "material_rate_monthly",
+            "rpc/publish_pred_material_rates",
             method="POST",
-            query={"on_conflict": "material_code,effective_from"},
-            payload=rows,
-            prefer="resolution=merge-duplicates,return=minimal",
-            allowed_statuses=(201,),
+            payload={"p_document": document},
+            allowed_statuses=(200, 204),
         )
-
-
-def assert_rate_changes_are_plausible(
-    supabase: Supabase,
-    rates: dict[str, int],
-    effective_from: date,
-) -> None:
-    for material_code, new_rate in rates.items():
-        prior_rate = supabase.existing_rate(material_code, effective_from)
-        if prior_rate is None or prior_rate == 0:
-            continue
-        change = abs(new_rate - prior_rate) / prior_rate
-        if change > 0.35:
-            raise SyncError(
-                f"{material_code} changes {change:.1%} from the previous known rate "
-                f"({prior_rate} to {new_rate})"
-            )
 
 
 def document_payload(
@@ -399,6 +318,7 @@ def document_payload(
         "effective_to": last_day_of_month(circular.effective_from).isoformat(),
         "sor_year": sor_year,
         "pdf_sha256": sha256,
+        "content_sha256": sha256,
         "storage_path": storage_path,
         "ocr_text": ocr_text,
         "extracted_rates": rates or {},
@@ -423,6 +343,7 @@ def sync_circular(
 
     pdf_sha256: str | None = None
     text: str | None = None
+    storage_path: str | None = None
     try:
         pdf = get_pdf(circular.url)
         pdf_sha256 = hashlib.sha256(pdf).hexdigest()
@@ -446,46 +367,9 @@ def sync_circular(
             return "dry_run"
 
         assert supabase is not None
-        assert_rate_changes_are_plausible(supabase, rates, circular.effective_from)
         storage_path = f"{circular.effective_from.isoformat()}/{pdf_sha256}.pdf"
         supabase.upload_pdf(storage_path, pdf)
-
-        source = f"PRED steel/cement circular {circular.label}: {circular.url}"
-        # A month arriving in order is the newest and stays open; a backfilled
-        # one is bounded by whatever already supersedes it.
-        successor = {
-            code: supabase.next_period_start(code, circular.effective_from)
-            for code in sorted(rates)
-        }
-        rate_rows = [
-            {
-                "material_code": material_code,
-                "rate": rate,
-                # Open until something supersedes it, never closed at month
-                # end: since May 2026 PRED publishes quarterly, and closing at
-                # month end left two months of every quarter uncovered --
-                # periodForDate skips a period whose effective_to has passed,
-                # so those months silently fell back to the yearly SoR rate.
-                # A backfilled month is the exception: its successor already
-                # exists, so it closes the day before that one starts.
-                "effective_to": (
-                    (successor[material_code] - timedelta(days=1)).isoformat()
-                    if successor[material_code]
-                    else None
-                ),
-                "effective_from": circular.effective_from.isoformat(),
-                "sor_year": sor_year,
-                "source": source,
-            }
-            for material_code, rate in sorted(rates.items())
-        ]
-        # Close whatever each of these materials was on before, the day before
-        # this circular starts. Only these materials: a material this circular
-        # does not mention is still governed by its previous rate, and closing
-        # it would leave it unpriced.
-        supabase.close_open_periods(sorted(rates), circular.effective_from)
-        supabase.write_rates(rate_rows)
-        supabase.record_document(
+        supabase.publish_rates(
             document_payload(
                 circular,
                 sha256=pdf_sha256,
@@ -508,6 +392,7 @@ def sync_circular(
                     # Keep whatever was read. Without it a quarantined document
                     # has to be downloaded and re-OCR'd by hand before anyone
                     # can see which word the extractor tripped over.
+                    storage_path=storage_path,
                     ocr_text=text,
                     failure_reason=str(error),
                 )
@@ -518,7 +403,7 @@ def sync_circular(
 
 def arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Discover, OCR and import PRED monthly steel/cement circulars."
+        description="Discover, read and import PRED monthly steel/cement circulars."
     )
     parser.add_argument(
         "--dry-run",
