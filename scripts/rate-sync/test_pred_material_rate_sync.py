@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("pred_material_rate_sync.py")
@@ -46,43 +47,30 @@ class IndexParsingTests(unittest.TestCase):
         self.assertEqual(1, len(unreadable))
 
 
-class RatePeriodTests(unittest.TestCase):
-    """A circular is in force until the next one supersedes it.
+class PublicationTests(unittest.TestCase):
+    def test_publication_uses_one_atomic_rpc(self) -> None:
+        client = sync.Supabase("https://example.supabase.co", "test")
+        doc = {"effective_from": "2026-08-01", "status": "IMPORTED"}
+        with unittest.mock.patch.object(client, "rest") as rest:
+            client.publish_rates(doc)
+        rest.assert_called_once_with(
+            "rpc/publish_pred_material_rates", method="POST",
+            payload={"p_document": doc}, allowed_statuses=(200, 204),
+        )
 
-    PRED publishes quarterly from May 2026, so a period closed at month end
-    left June and July with no circular at all -- and the app skips a period
-    whose end date has passed, so those months silently fell back to the yearly
-    schedule rate.
-    """
+    def test_rpc_url_preserves_path_separator(self) -> None:
+        client = sync.Supabase("https://example.supabase.co", "test")
+        with unittest.mock.patch.object(sync, "http_request", return_value=(b"", 204)) as http:
+            client.publish_rates({"status": "IMPORTED"})
+        self.assertEqual(
+            "https://example.supabase.co/rest/v1/rpc/publish_pred_material_rates",
+            http.call_args.args[0],
+        )
 
-    class FakeSupabase:
-        def __init__(self) -> None:
-            self.closed: list[tuple[list[str], str]] = []
-
-        def close_open_periods(self, material_codes, before) -> None:
-            self.closed.append((list(material_codes), before.isoformat()))
-
-    def test_open_period_is_closed_the_day_before_its_successor(self) -> None:
-        supabase = self.FakeSupabase()
-        # The contract the sync relies on: the previous period ends the day
-        # before the new one begins, leaving no gap and no overlap.
-        supabase.close_open_periods(["CEM_OPC43"], sync.date(2026, 8, 1))
-        codes, before = supabase.closed[0]
-        self.assertEqual(codes, ["CEM_OPC43"])
-        self.assertEqual(before, "2026-08-01")
-
-    def test_month_end_helper_is_no_longer_used_for_rate_rows(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        # Terminate on the dedented close of the list, not the first "]" --
-        # subscripts inside the block would cut it short.
-        rate_row_block = source.split("rate_rows = [", 1)[1].split("\n        ]", 1)[0]
-        # Never month end -- that is what left two months of every quarter
-        # falling back to the yearly rate.
-        self.assertNotIn("last_day_of_month", rate_row_block)
-        # Open when nothing supersedes it; bounded by its successor when
-        # something does, which is the backfill case.
-        self.assertIn("else None", rate_row_block)
-        self.assertIn("successor[material_code]", rate_row_block)
+    def test_document_payload_has_both_hash_fields(self) -> None:
+        circular = sync.parse_index('<tr><td>8-August-2026</td><td><a href="/uploads/a.pdf">View</a></td></tr>')[0][0]
+        doc = sync.document_payload(circular, sha256="a" * 64, status="IMPORTED")
+        self.assertEqual(doc["pdf_sha256"], doc["content_sha256"])
 
 
 def reading(**overrides: object) -> dict:
