@@ -27,6 +27,7 @@ from typing import Any, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vision_reader  # noqa: E402  (path is set immediately above)
@@ -44,6 +45,7 @@ OCR_VERSION = "poppler+tesseract-eng-psm6-or-4/v1"
 # The Monday after the workflow is first published. An anchor avoids a
 # month-boundary drift that a cron */14 expression would otherwise introduce.
 DEFAULT_FORTNIGHTLY_ANCHOR_DATE = "2026-08-17"
+PRED_TIME_ZONE = ZoneInfo("Asia/Kolkata")
 # Seconds between circulars when working through a backlog.
 PACE_SECONDS = float(os.getenv("PRED_RATE_PACE_SECONDS", "6"))
 
@@ -433,6 +435,12 @@ def arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def pred_calendar_date(now: datetime | None = None) -> date:
+    """Evaluate the Monday schedule in India, not on the UTC runner."""
+    instant = now if now is not None else datetime.now(timezone.utc)
+    return instant.astimezone(PRED_TIME_ZONE).date()
+
+
 def main() -> int:
     args = arguments()
     if args.limit < 1:
@@ -448,7 +456,9 @@ def main() -> int:
     except ValueError as error:
         raise SystemExit("PRED_RATE_FORTNIGHTLY_ANCHOR_DATE must be YYYY-MM-DD") from error
 
-    if args.scheduled and not is_fortnightly_run_day(date.today(), fortnightly_anchor):
+    if args.scheduled and not is_fortnightly_run_day(
+        pred_calendar_date(), fortnightly_anchor
+    ):
         print(
             json.dumps(
                 {

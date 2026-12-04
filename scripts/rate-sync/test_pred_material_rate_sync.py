@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import unittest
 import unittest.mock
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("pred_material_rate_sync.py")
@@ -24,6 +25,14 @@ class IndexParsingTests(unittest.TestCase):
         self.assertTrue(sync.is_fortnightly_run_day(sync.date(2026, 8, 31), anchor))
         self.assertTrue(sync.is_fortnightly_run_day(sync.date(2026, 9, 14), anchor))
         self.assertFalse(sync.is_fortnightly_run_day(sync.date(2026, 9, 7), anchor))
+
+    def test_sunday_utc_run_uses_monday_in_india(self) -> None:
+        anchor = sync.date(2026, 8, 17)
+        run_time = datetime(2026, 12, 6, 20, 40, tzinfo=timezone.utc)
+        off_week = datetime(2026, 12, 13, 20, 40, tzinfo=timezone.utc)
+        self.assertEqual(sync.date(2026, 12, 7), sync.pred_calendar_date(run_time))
+        self.assertTrue(sync.is_fortnightly_run_day(sync.pred_calendar_date(run_time), anchor))
+        self.assertFalse(sync.is_fortnightly_run_day(sync.pred_calendar_date(off_week), anchor))
 
     def test_real_label_variants_and_link_styles_are_read(self) -> None:
         html = """
