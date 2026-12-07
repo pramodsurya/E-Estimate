@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -56,7 +57,9 @@ DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.7-flash"
 # mediocre scan without paying for detail the model cannot use.
 RENDER_LONG_EDGE = 2000
 MAX_PAGES = 8
-TIMEOUT_SECONDS = 180
+# Leave room for rendering, publication and other circulars in the 15-minute
+# job. A normal stalled connection gets at most three 60s waits and two sleeps.
+TIMEOUT_SECONDS = 60
 # A free tier is shared capacity, so 503 is an ordinary weather condition
 # rather than a fault. Back off and come back instead of losing the circular.
 #
@@ -65,8 +68,9 @@ TIMEOUT_SECONDS = 180
 # another unit of the quota that is already gone. Retrying a 429 once cost a
 # whole day's budget and read nothing.
 RETRY_STATUSES = frozenset({500, 502, 503, 504})
-RETRY_ATTEMPTS = 5
+RETRY_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 8
+MAX_RETRY_DELAY_SECONDS = 16
 
 
 class VisionError(RuntimeError):
@@ -219,17 +223,25 @@ def _api_key() -> str:
 def _send(request: Request) -> dict[str, Any]:
     """One call, retried while the far end is merely busy.
 
-    Only the statuses that mean "come back later" are retried. A 400 or a 403
-    is a fault in this request, and repeating it only spends the quota.
+    Retry transient HTTP and transport errors, including read timeouts that
+    urllib can raise directly. Do not retry permanent HTTP errors.
     """
     last: Exception | None = None
     for attempt in range(1, RETRY_ATTEMPTS + 1):
+        delay = RETRY_BASE_SECONDS * 2 ** (attempt - 1)
         try:
             with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
                 return json.loads(response.read().decode("utf-8"))
         except HTTPError as error:
-            detail = re.sub(r"\s+", " ", error.read().decode("utf-8", errors="replace")[:400])
-            message = detail.strip()
+            # Reading an error body can itself time out; the status is enough
+            # to make the retry decision.
+            try:
+                detail = error.read(400).decode("utf-8", errors="replace")
+                message = re.sub(r"\s+", " ", detail).strip()
+            except (OSError, ValueError):
+                message = str(error.reason)
+            finally:
+                error.close()
             if error.code == 429:
                 message = (
                     f"the free-tier quota for this model is spent -- {message}. "
@@ -240,15 +252,27 @@ def _send(request: Request) -> dict[str, Any]:
             if error.code not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS:
                 raise last from error
             after = error.headers.get("retry-after") if error.headers else None
-            try:
-                delay = float(after) if after else RETRY_BASE_SECONDS * 2 ** (attempt - 1)
-            except ValueError:
-                delay = RETRY_BASE_SECONDS * 2 ** (attempt - 1)
-        except URLError as error:
-            last = VisionError(f"could not reach the model API: {error.reason}")
+            if after:
+                try:
+                    retry_after = float(after)
+                except ValueError:
+                    pass
+                else:
+                    if math.isfinite(retry_after) and retry_after >= 0:
+                        # Do not ignore a longer server backoff or sleep past
+                        # the budget. Let the next workflow run retry instead.
+                        if retry_after > MAX_RETRY_DELAY_SECONDS:
+                            raise last from error
+                        delay = max(delay, retry_after)
+        except (TimeoutError, URLError) as error:
+            reason = error.reason if isinstance(error, URLError) else error
+            if isinstance(reason, TimeoutError):
+                message = "model API request timed out"
+            else:
+                message = f"could not reach the model API: {reason}"
+            last = VisionError(message)
             if attempt == RETRY_ATTEMPTS:
                 raise last from error
-            delay = RETRY_BASE_SECONDS * 2 ** (attempt - 1)
         print(
             f"    model busy, retrying in {delay:.0f}s ({attempt}/{RETRY_ATTEMPTS})",
             file=sys.stderr,

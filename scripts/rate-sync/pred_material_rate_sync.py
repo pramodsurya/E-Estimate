@@ -531,6 +531,17 @@ def main() -> int:
             time.sleep(PACE_SECONDS)
         outcome = sync_circular(circular, supabase=supabase, dry_run=args.dry_run)
         summary[outcome] += 1
+        if outcome == "failed" and not args.dry_run:
+            # A live rate lasts until the next published month. Publishing an
+            # older circular across this gap would assign it to the failed
+            # month. Dry runs can continue because they don't publish anything.
+            remaining = len(candidates) - index - 1
+            if remaining:
+                print(
+                    f"Deferred {remaining} older circular(s) until {circular.label} can be published.",
+                    file=sys.stderr,
+                )
+            break
 
     print(json.dumps({"summary": summary}, sort_keys=True))
     return 1 if summary["failed"] else 0

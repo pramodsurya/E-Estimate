@@ -4,8 +4,12 @@ import importlib.util
 import sys
 import unittest
 import unittest.mock
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from io import BytesIO, StringIO
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 SCRIPT = Path(__file__).with_name("pred_material_rate_sync.py")
 SPEC = importlib.util.spec_from_file_location("pred_material_rate_sync", SCRIPT)
@@ -164,6 +168,79 @@ class ReadingVerificationTests(unittest.TestCase):
 
     def test_sor_year_is_read_when_present(self) -> None:
         self.assertEqual("2025-26", reading()["sor_year"])
+
+
+class VisionRetryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.request = Request("https://example.com/model")
+        self.sleep = self.enterContext(unittest.mock.patch.object(vision.time, "sleep"))
+        self.enterContext(redirect_stderr(StringIO()))
+
+    def test_timeout_reading_body_retries_then_succeeds(self) -> None:
+        timed_out = unittest.mock.MagicMock()
+        timed_out.__enter__.return_value.read.side_effect = TimeoutError()
+        with unittest.mock.patch.object(
+            vision, "urlopen", side_effect=[timed_out, BytesIO(b'{"ok": true}')]
+        ) as opening:
+            self.assertEqual({"ok": True}, vision._send(self.request))
+        self.assertEqual(2, opening.call_count)
+        self.sleep.assert_called_once_with(8)
+
+    def test_raw_and_wrapped_timeouts_exhaust_as_vision_error(self) -> None:
+        with unittest.mock.patch.object(
+            vision, "urlopen",
+            side_effect=[TimeoutError(), URLError(TimeoutError()), TimeoutError()],
+        ) as opening:
+            with self.assertRaisesRegex(vision.VisionError, "timed out"):
+                vision._send(self.request)
+        self.assertEqual(3, opening.call_count)
+        self.assertEqual(
+            [unittest.mock.call(8), unittest.mock.call(16)], self.sleep.call_args_list
+        )
+
+    def test_long_http_retry_after_fails_without_waiting(self) -> None:
+        error = HTTPError(self.request.full_url, 503, "Busy", {"retry-after": "600"}, BytesIO())
+        with unittest.mock.patch.object(vision, "urlopen", side_effect=error) as opening:
+            with self.assertRaisesRegex(vision.VisionError, "HTTP 503"):
+                vision._send(self.request)
+        opening.assert_called_once()
+        self.sleep.assert_not_called()
+
+
+class RateGapTests(unittest.TestCase):
+    INDEX = """
+    <tr><td>7-July-2026</td><td><a href="/uploads/july.pdf">View</a></td></tr>
+    <tr><td>6-June-2026</td><td><a href="/uploads/june.pdf">View</a></td></tr>
+    """
+
+    def _run(self, *, dry_run: bool, outcomes: list[str]) -> tuple[int, list[int]]:
+        client = unittest.mock.MagicMock()
+        client.document_for_url.return_value = None
+        argv = ["rate-sync"] + (["--dry-run"] if dry_run else [])
+        with (
+            unittest.mock.patch.object(sync.sys, "argv", argv),
+            unittest.mock.patch.dict(sync.os.environ, {
+                "SUPABASE_URL": "https://example.com",
+                "SUPABASE_SERVICE_ROLE_KEY": "test",
+            }),
+            unittest.mock.patch.object(sync, "get_page", return_value=self.INDEX),
+            unittest.mock.patch.object(sync, "Supabase", return_value=client),
+            unittest.mock.patch.object(sync, "sync_circular", side_effect=outcomes) as process,
+            unittest.mock.patch.object(sync.time, "sleep"),
+            redirect_stderr(StringIO()),
+            redirect_stdout(StringIO()),
+        ):
+            status = sync.main()
+        return status, [call.args[0].effective_from.month for call in process.call_args_list]
+
+    def test_failed_july_defers_live_june(self) -> None:
+        self.assertEqual((1, [7]), self._run(dry_run=False, outcomes=["failed"]))
+
+    def test_dry_run_can_check_june_after_july_fails(self) -> None:
+        self.assertEqual((1, [7, 6]), self._run(dry_run=True, outcomes=["failed", "dry_run"]))
+
+    def test_live_batch_imports_july_before_june(self) -> None:
+        self.assertEqual((0, [7, 6]), self._run(dry_run=False, outcomes=["imported", "imported"]))
 
 
 if __name__ == "__main__":
