@@ -4,6 +4,8 @@
  */
 const fs = require('node:fs')
 const path = require('node:path')
+const { execFile } = require('node:child_process')
+const { isDeepStrictEqual } = require('node:util')
 const { loadTs, supabase, getDashboardSync } = require('./ts-loader.cjs')
 
 const tree = loadTs('src/renderer/src/lib/tree.ts')
@@ -13,6 +15,43 @@ const documentFinal = loadTs('src/renderer/src/lib/documentFinal.ts')
 const itemCellRef = loadTs('src/renderer/src/lib/itemCellRef.ts')
 const projectDataLib = loadTs('src/renderer/src/lib/projectData.ts')
 const projectDataDefaults = loadTs('src/renderer/src/lib/projectDataDefaults.ts')
+const { configureNativeRateAnalysis, NativeRateAnalysisError } = loadTs('src/renderer/src/lib/nativeRateAnalysis.ts')
+const { collectProjectItems, projectDashboardIsReady, computeProjectPrintInputs } =
+  loadTs('src/renderer/src/lib/projectPrintInputs.ts')
+
+function runNativeRateAnalysis(recipe, args = []) {
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(__dirname, '../../src-tauri/target')
+  const executable = process.platform === 'win32' ? 'rate_analysis_cli.exe' : 'rate_analysis_cli'
+  const cli = process.env.RATE_ANALYSIS_CLI || path.join(targetDir, 'debug', executable)
+  const input = JSON.stringify(recipe)
+  return new Promise((resolve, reject) => {
+    const child = execFile(cli, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+      if (error) {
+        const message = error.code === 'ENOENT'
+          ? 'Build the native rate calculator with cargo build --locked --manifest-path src-tauri/estimate-core/Cargo.toml --bin rate_analysis_cli, or set RATE_ANALYSIS_CLI.'
+          : `Native rate analysis failed. ${error.message}`
+        reject(new NativeRateAnalysisError(message, { cause: error }))
+        return
+      }
+      try {
+        resolve(JSON.parse(stdout))
+      } catch (cause) {
+        reject(new NativeRateAnalysisError('The native rate calculator returned invalid JSON.', { cause }))
+      }
+    })
+    child.stdin.on('error', (cause) => {
+      if (cause.code !== 'EPIPE') {
+        reject(new NativeRateAnalysisError('Unable to send the recipe to the native rate calculator.', { cause }))
+      }
+    })
+    child.stdin.end(input)
+  })
+}
+
+configureNativeRateAnalysis({
+  calculate: runNativeRateAnalysis,
+  calculateBase: (recipe) => runNativeRateAnalysis(recipe, ['--base'])
+})
 
 /**
  * Load project from disk
@@ -661,41 +700,40 @@ function createLead(project, {
   return { sourcePoint, variant }
 }
 
-/**
- * 9. Headless Cost Sync Orchestrator
- * Connects all items to Supabase recipes, computes published and custom rates,
- * rolls up quantities from measurement sheets, calculates GST and seigniorage,
- * and updates project.dashboardSnapshot.
- */
+function projectCostSummary(project, items = collectProjectItems(project.root)) {
+  if (!projectDashboardIsReady(project, items)) return null
+  const { abstract } = computeProjectPrintInputs(project, items)
+  return {
+    totalCivilCost: abstract.componentsTotal,
+    gstPercent: abstract.gstRate,
+    gstAmount: abstract.gstAmount,
+    totalWithGst: abstract.grandTotal
+  }
+}
+
+/** Sync the inputs for the Project Abstract and save the resulting snapshot. */
 async function syncProjectCosts(project, { projectPath = null } = {}) {
   const ds = getDashboardSync()
-  const items = ds.collectDashboardItems(project.root)
-  if (items.length === 0) {
-    return { message: 'No items in project to sync', totalCivilCost: 0 }
+  const source = structuredClone(project)
+  const items = collectProjectItems(source.root)
+  const snapshot = await ds.syncProjectDashboardSnapshot(source, items)
+  if (!isDeepStrictEqual(project, source)) {
+    throw new Error('Project changed during cost sync. Sync again to update the estimate.')
+  }
+  const synced = ds.projectWithDashboardSnapshot(project, snapshot)
+  const summary = projectCostSummary(synced, items)
+  if (!summary) {
+    throw new Error('Cost sync did not produce a current project abstract.')
   }
 
-  const snapshot = await ds.syncProjectDashboardSnapshot(project, items)
-  project.dashboardSnapshot = snapshot
-  project.updatedAt = new Date().toISOString()
-
-  // Calculate totals
-  const componentTotals = snapshot.componentTotals || {}
-  const totalCivilCost = Object.values(componentTotals).reduce((sum, v) => sum + (Number(v) || 0), 0)
-  const gstPercent = 18 // standard civil engineering GST
-  const gstAmount = totalCivilCost * (gstPercent / 100)
-  const totalWithGst = totalCivilCost + gstAmount
-
-  if (projectPath) {
-    saveProject(project, projectPath)
-  }
+  synced.updatedAt = new Date().toISOString()
+  if (projectPath) saveProject(synced, projectPath)
+  Object.assign(project, synced)
 
   return {
     syncedItemCount: items.length,
-    componentTotals,
-    totalCivilCost,
-    gstPercent,
-    gstAmount,
-    totalWithGst,
+    componentTotals: snapshot.componentTotals ?? {},
+    ...summary,
     projectRates: snapshot.projectRates
   }
 }
@@ -1075,6 +1113,7 @@ module.exports = {
   fixFinalNumber,
   setPrintArea,
   createLead,
+  projectCostSummary,
   syncProjectCosts,
   computeDataBreakdown,
   cloneSsrToDataDraft,

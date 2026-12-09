@@ -251,3 +251,44 @@ assert.ok(
 )
 
 console.log('project file: save-gate and compaction wiring guards passed')
+
+const { loadTs } = require('./mcp/ts-loader.cjs')
+const { useStore } = loadTs('src/renderer/src/store/useStore.ts', {
+  '../lib/typist-output/coverTypst': { ensureProjectHasCoverEmblem: (data) => data }
+})
+const source = {
+  ...project,
+  leadChart: {
+    points: [], assignments: [], itemChoices: [],
+    applications: [{ id: 'haul', variantId: 'route', itemKey: 'SSR:haul', grossAmount: 10 }]
+  }
+}
+const snapshot = {
+  ...source.dashboardSnapshot,
+  leadApplicationUpdates: [{ ...source.leadChart.applications[0], grossAmount: 15 }]
+}
+useStore.setState({ project: source, dirty: false })
+assert.equal(useStore.getState().setDashboardSnapshot(source, snapshot), true)
+const committed = useStore.getState().project
+assert.equal(committed.dashboardSnapshot, snapshot)
+assert.equal(committed.leadChart.applications[0].grossAmount, 15)
+assert.equal(useStore.getState().dirty, true)
+
+const stale = {
+  ...snapshot,
+  leadApplicationUpdates: [{ ...snapshot.leadApplicationUpdates[0], grossAmount: 3 }]
+}
+useStore.getState().addMiscellaneousItem({ name: 'Site survey', cost: 50 })
+const edited = useStore.getState().project
+assert.equal(edited.id, committed.id)
+assert.equal(useStore.getState().setDashboardSnapshot(committed, stale), false)
+assert.equal(useStore.getState().project, edited, 'A rejected sync leaves the current project untouched')
+useStore.getState().undo()
+assert.equal(useStore.getState().setDashboardSnapshot(committed, stale), false, 'Undo starts a new revision')
+useStore.getState().redo()
+assert.equal(useStore.getState().setDashboardSnapshot(edited, stale), false, 'Redo starts a new revision')
+
+useStore.getState().closeProject()
+assert.equal(useStore.getState().setDashboardSnapshot(edited, stale), false)
+assert.equal(useStore.getState().project, null)
+console.log('project file: stale snapshots and Lead updates are rejected after edits, history changes and close')

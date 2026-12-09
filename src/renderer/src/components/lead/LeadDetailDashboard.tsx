@@ -605,7 +605,7 @@ export default function LeadDetailDashboard(): JSX.Element {
     if (!project || !snapshotValid) return
     let cancelled = false
     void refreshMorthLeadSnapshot(project).then(snapshot => {
-      if (!cancelled && snapshot && snapshot !== project.dashboardSnapshot && useStore.getState().project === project) setDashboardSnapshot(snapshot)
+      if (!cancelled && snapshot && snapshot !== project.dashboardSnapshot) setDashboardSnapshot(project, snapshot)
     }).catch(reason => { if (!cancelled) setError(describeError(reason, 'Unable to calculate appendix Lead.')) })
     return () => { cancelled = true }
   }, [project, snapshotValid, setDashboardSnapshot])
@@ -2124,13 +2124,11 @@ export default function LeadDetailDashboard(): JSX.Element {
         setBusy('')
         return
       }
-      const current = useStore.getState().project
-      if (current !== project) {
+      if (!setDashboardSnapshot(project, outcome.snapshot)) {
         setError('Lead changed while Sync was running. Sync again before opening output.')
         setBusy('')
         return
       }
-      setDashboardSnapshot(outcome.snapshot)
       const synced = useStore.getState().project
       if (
         !synced ||
@@ -2245,8 +2243,7 @@ export default function LeadDetailDashboard(): JSX.Element {
             const current = useStore.getState().project
             if (!current) throw new Error('No active project.')
             const next = await syncLeadDashboardSnapshot(current)
-            if (useStore.getState().project !== current) throw new Error('Lead changed while Sync was running. Retry Sync.')
-            setDashboardSnapshot(next)
+            if (!setDashboardSnapshot(current, next)) throw new Error('Lead changed while Sync was running. Retry Sync.')
           }}
           variants={variants}
           applications={applications}

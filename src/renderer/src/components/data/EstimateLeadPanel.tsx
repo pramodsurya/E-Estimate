@@ -32,8 +32,7 @@ export default function EstimateLeadPanel(): JSX.Element {
     setSyncError('')
     try {
       const next = await syncLeadDashboardSnapshot(project)
-      const current = useStore.getState().project
-      if (current?.id === project.id && dashboardContextMatches(next, current)) setDashboardSnapshot(next)
+      if (!setDashboardSnapshot(project, next)) setSyncError('Project changed during Lead sync. Sync again.')
     } catch (reason: unknown) {
       setSyncError(reason instanceof Error ? reason.message : 'Unable to sync Lead materials.')
     } finally {

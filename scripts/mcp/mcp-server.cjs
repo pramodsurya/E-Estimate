@@ -268,7 +268,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'sync_project_costs',
-        description: 'Orchestrates complete project cost calculation. Connects to Supabase to fetch authoritative DATA recipes, computes rates, rolls up quantities, calculates GST and seigniorage, and updates dashboardSnapshot.',
+        description: 'Syncs DATA recipes and rates, then returns the Project Abstract totals using the project GST and charge settings.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -710,9 +710,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             text: JSON.stringify({
               projectName: project.meta.name,
               sorYear: project.meta.sorYear,
-              totalCivilCost: project.dashboardSnapshot?.componentTotals
-                ? Object.values(project.dashboardSnapshot.componentTotals).reduce((a, b) => a + (Number(b) || 0), 0)
-                : 0,
+              totalCivilCost: ops.projectCostSummary(project)?.totalCivilCost ?? 0,
               tree: summarize(project.root)
             }, null, 2)
           }]

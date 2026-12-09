@@ -16,6 +16,7 @@ import {
   preloadMorthResourceDefaults,
 } from "./individualCosts";
 import { projectItemKey } from "./projectItems";
+import { nativeRateAnalysis } from "./nativeRateAnalysis";
 import { activeMorthRow, morthRowIsExcluded, morthTransportBinding, morthLeadApplicability, MORTH_LEAD_MODEL } from "./morthMaterialLead";
 import type { IndividualCosts } from "../types/individualCosts";
 import type { ProjectNode } from "../types/project";
@@ -393,7 +394,7 @@ export async function prepareMorthRecipe(
       pending: recipe.morth.sourceErrors ?? [],
     },
   };
-  const summary = await window.api.rateAnalysis.calculateBase(next);
+  const summary = await nativeRateAnalysis().calculateBase(next);
   if (typeof summary.costReady !== "boolean") {
     throw new Error(
       "Restart the desktop app after its native build completes to enable the MoRTH calculator.",

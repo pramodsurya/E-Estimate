@@ -121,12 +121,9 @@ export default function MorthAnalysisSheet({
       const snapshot = items.length
         ? await syncProjectDashboardSnapshot(updated, items)
         : await syncDataDashboardSnapshot(updated);
-      const latest = useStore.getState().project;
-      if (
-        latest?.id === updated.id &&
-        dashboardContextMatches(snapshot, latest)
-      )
-        useStore.getState().setDashboardSnapshot(snapshot);
+      if (!useStore.getState().setDashboardSnapshot(updated, snapshot)) {
+        throw new Error("Inputs saved. Project changed during calculation. Sync again to update DATA.");
+      }
       const refreshed = await fetchMorthRecipe(
         {
           id: root.itemKey,
@@ -169,8 +166,10 @@ export default function MorthAnalysisSheet({
         // A distance edit needs native recalculation, not a network refresh of
         // the whole project's rates. Invalidate compiled totals for the next Sync.
         const snapshot = await refreshMorthLeadSnapshot(current);
-        const latest = useStore.getState().project;
-        if (snapshot && latest === current && dashboardContextMatches(snapshot, latest)) useStore.getState().setDashboardSnapshot(snapshot);
+        if (snapshot && dashboardContextMatches(snapshot, current) &&
+          !useStore.getState().setDashboardSnapshot(current, snapshot)) {
+          setError("Distance saved. Project changed during calculation. Sync again to update DATA.");
+        }
       }
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }

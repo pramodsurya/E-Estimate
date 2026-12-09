@@ -30,15 +30,9 @@ export async function exportIndividualItemsExcel(project: EestimateProject) {
     snapshot.dataCompileSignature !== dashboardDataCompileSignature(current)
   ) {
     const compiled = await syncDataDashboardSnapshot(current)
-    const latest = useStore.getState().project
-    if (
-      latest?.id !== current.id ||
-      !dashboardContextMatches(compiled, latest) ||
-      dashboardDataCompileSignature(latest) !==
-        dashboardDataCompileSignature(current)
-    )
+    if (!useStore.getState().setDashboardSnapshot(current, compiled)) {
       throw new Error('Project changed during export. Please try again.')
-    useStore.getState().setDashboardSnapshot(compiled)
+    }
     current = useStore.getState().project!
   }
   const sheets = await calculateDataSheets(

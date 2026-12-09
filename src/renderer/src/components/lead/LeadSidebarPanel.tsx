@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ChevronRight, Layers3, Link2, RefreshCw, Route } from 'lucide-react'
-import { dashboardContextMatches, syncLeadDashboardSnapshot } from '../../lib/dashboardSync'
+import { syncLeadDashboardSnapshot } from '../../lib/dashboardSync'
 import { conveyanceClassLabel } from '../../lib/lead'
 import { projectLeadMaterials } from '../../lib/leadMaterialSummary'
 import { useStore } from '../../store/useStore'
@@ -20,9 +20,8 @@ export default function LeadSidebarPanel(): JSX.Element {
     setSyncError('')
     try {
       const next = await syncLeadDashboardSnapshot(project)
-      const current = useStore.getState().project
-      if (current?.id === project.id && dashboardContextMatches(next, current)) {
-        useStore.getState().setDashboardSnapshot(next)
+      if (!useStore.getState().setDashboardSnapshot(project, next)) {
+        setSyncError('Project changed during Lead sync. Sync again.')
       }
     } catch (reason) {
       setSyncError(reason instanceof Error ? reason.message : 'Unable to sync Lead materials.')

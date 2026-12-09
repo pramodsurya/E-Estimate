@@ -40,7 +40,7 @@ export default function DataPanel(): JSX.Element | null {
     setSyncError('')
     try {
       const next = await syncDataDashboardSnapshot(project)
-      if (useStore.getState().project?.id === project.id) setDashboardSnapshot(next)
+      if (!setDashboardSnapshot(project, next)) setSyncError('Project changed during DATA sync. Sync again.')
     } catch (reason: unknown) {
       setSyncError(reason instanceof Error ? reason.message : 'Unable to sync DATA items.')
     } finally {

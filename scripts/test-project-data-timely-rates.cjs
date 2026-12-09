@@ -29,6 +29,7 @@ const supabase = { rpc: (name,args) => currentResource.quote(name,args,missingRe
 const materialMocks = { applyMaterialRateOverrides: recipe => ({recipe,applications:[]}),
   fetchMaterialAliases: async () => new Map(), fetchMonthlyMaterials: async () => [] }
 const analysis = load(lib('rateAnalysis'), {
+  './nativeRateAnalysis': load(lib('nativeRateAnalysis')),
   './supabase': {supabase}, './projectItems': {projectItemKey:node=>`PROJECT_DATA:${node.projectDataId}`},
   './rateAnalysisVisibility':visibility, './dataVariants':{applyDataVariantToRecipe:r=>r,buildDataVariantSpec:()=>({})},
   './pipeLead':{pipeLeadSourceFromContext:()=>undefined}, './materialRates':materialMocks,

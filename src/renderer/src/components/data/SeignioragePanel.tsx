@@ -69,7 +69,7 @@ export default function SeignioragePanel(): JSX.Element {
     setSyncError('')
     try {
       const next = await syncSeigniorageDashboardSnapshot(project)
-      if (useStore.getState().project?.id === project.id) setDashboardSnapshot(next)
+      if (!setDashboardSnapshot(project, next)) setSyncError('Project changed during Seigniorage sync. Sync again.')
     } catch (reason: unknown) {
       setSyncError(reason instanceof Error ? reason.message : 'Unable to sync Seigniorage materials.')
     } finally {

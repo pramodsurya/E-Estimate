@@ -238,8 +238,16 @@ export function resolveProjectSsrSections(
       const rate = formulaRate ?? enteredRate
       const quantity = finiteNumber(withoutGlobalRate.quantity)
       const amount = roundMoney(quantity * rate)
-      const resolved = { ...withoutGlobalRate, quantity, rate, amount }
       const number = index + 1
+      // Derive stable identifiers for Project DATA rows supplied without them.
+      const resolved = {
+        ...withoutGlobalRate,
+        id: withoutGlobalRate.id || `project-data-${key}-${number}`,
+        slNo: withoutGlobalRate.slNo ?? String(number),
+        quantity,
+        rate,
+        amount
+      }
       for (const prefix of sectionFormulaPrefixes(key)) {
         variables[`${prefix}${number}`] = amount
         variables[`${prefix}${number}_RATE`] = rate

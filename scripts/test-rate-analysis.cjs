@@ -85,6 +85,89 @@ function loadTsModule(filePath, mocks = {}) {
   return loadedModule.exports
 }
 
+async function verifyHeadlessProjectCosts(nativeCalculator) {
+  const { loadTs, supabase } = require('./mcp/ts-loader.cjs')
+  const ops = require('./mcp/estimate-core-ops.cjs')
+  const { computeProjectPrintInputs } = loadTs('src/renderer/src/lib/projectPrintInputs.ts')
+  const { tariffs } = require('./fixtures/reviewed-lead.json')
+  const tariff = tariffs.find((row) => row.year === '2026-27' && row.status === 'published_numeric')
+  const rows = {
+    SOR_Recipie: [tariff], SOR_Year: [tariff], SOR_Lead_Rule: [],
+    ssr_item: [], gst_rate: [], seigniorage_charge: []
+  }
+  const { from, rpc } = supabase
+  const previousWindow = global.window
+  const previousCli = process.env.RATE_ANALYSIS_CLI
+  delete global.window
+  process.env.RATE_ANALYSIS_CLI = nativeCalculator
+  supabase.from = (table) => {
+    assert.ok(Object.hasOwn(rows, table), `Unexpected headless catalogue request for ${table}`)
+    return {
+      select() { return this },
+      eq() { return this },
+      in() { return this },
+      order() { return this },
+      then(resolve, reject) {
+        return Promise.resolve({ data: rows[table], error: null }).then(resolve, reject)
+      }
+    }
+  }
+  supabase.rpc = async (name, { p_year: year, p_zone: zone }) => {
+    assert.equal(name, 'morth_pricing_snapshot')
+    const rate = typeof tariff.rate === 'number' ? tariff.rate : tariff.rate[zone]
+    return { data: { year, zone, quotes: [{
+      recipe_code: tariff.recipe_code,
+      quote: { ...tariff, year, zone, rate, status: 'priced' }
+    }] }, error: null }
+  }
+
+  try {
+    const { prepareMorthRecipe } = loadTs('src/renderer/src/lib/morthEstimate.ts')
+    const morth = await prepareMorthRecipe(require('./fixtures/morth-slab-appendix.json'))
+    assert.equal(typeof morth.morth.startingSummary.costReady, 'boolean', 'MoRTH also uses the headless calculator')
+
+    const project = ops.createProject({ name: 'Headless estimate' })
+    project.meta.taxSettings = { mode: 'manual', recipientType: 'CENTRAL_STATE_UT_LOCAL', manualRate: 12 }
+    project.chargeSettings = { nacPercent: 1, labourCessPercent: 2 }
+    project.miscellaneousItems = [{ id: 'fee', name: 'Survey fee', cost: 11.5, createdAt: project.createdAt }]
+    const parent = ops.createCustomComponent(project, { name: 'Component' })
+    const sub = ops.createCustomComponent(project, { name: 'Subcomponent', parentId: parent.id, isSubcomponent: true })
+    const { definition } = await ops.createProjectData(project, {
+      description: 'Custom rate', overheadPercent: 0,
+      sections: [{ key: 'labour', lines: [{ description: 'Labour', quantity: 2, rate: 100, unit: 'day' }] }]
+    })
+    const item = ops.addItem(project, {
+      componentId: sub.id, name: 'Custom item', projectDataId: definition.id, computedQuantity: 3
+    })
+    const summary = await ops.syncProjectCosts(project)
+    const { abstract } = computeProjectPrintInputs(project)
+    assert.equal(summary.projectRates[item.id], 200, 'Custom DATA calculates through Rust without a desktop bridge')
+    assert.equal(summary.totalCivilCost, 600, 'Nested component totals are counted once')
+    assert.equal(summary.gstPercent, 12, 'Project GST replaces the fixed 18%')
+    assert.equal(summary.gstAmount, 75.54, 'GST includes project charges and miscellaneous costs')
+    assert.equal(summary.totalWithGst, 706, 'The grand total rounds up as in the abstract')
+    assert.equal(summary.totalWithGst, abstract.grandTotal)
+    assert.equal(ops.projectCostSummary(project).totalCivilCost, summary.totalCivilCost)
+
+    const saved = project.dashboardSnapshot
+    const pending = ops.syncProjectCosts(project)
+    project.miscellaneousItems[0].cost = 18
+    await assert.rejects(pending, /Project changed during cost sync/)
+    assert.equal(project.dashboardSnapshot, saved, 'A rejected sync preserves the last snapshot')
+
+    process.env.RATE_ANALYSIS_CLI = nativeCalculator + '.missing'
+    await assert.rejects(ops.syncProjectCosts(project), /Build the native rate calculator/)
+    assert.equal(project.dashboardSnapshot, saved, 'A failed calculator leaves the project snapshot untouched')
+  } finally {
+    supabase.from = from
+    supabase.rpc = rpc
+    global.window = previousWindow
+    if (previousCli === undefined) delete process.env.RATE_ANALYSIS_CLI
+    else process.env.RATE_ANALYSIS_CLI = previousCli
+  }
+  console.log('Headless cost sync passed: native DATA, nested costs, project taxes, rounding and stale results')
+}
+
 const {
   auditPublishedRateAnalysis,
   calculateBaseRateAnalysis,
@@ -98,6 +181,7 @@ const {
 } = loadTsModule(
   path.join(root, 'src/renderer/src/lib/rateAnalysis.ts'),
   {
+    './nativeRateAnalysis': loadTsModule(path.join(root, 'src/renderer/src/lib/nativeRateAnalysis.ts')),
     './supabase': { supabase: {} },
     './dataVariants': { applyDataVariantToRecipe: (recipe) => recipe, buildDataVariantSpec: () => ({}) },
     './pipeLead': { pipeLeadSourceFromContext: () => undefined },
@@ -798,6 +882,7 @@ console.log('Rate-analysis published-first, audit, and dual-measurement tests pa
   }
   console.log('DATA/SOR native templates: live rows, optional sections, literal text, PDF compilation and two-way settings passed')
 }
+await verifyHeadlessProjectCosts(nativeCalculator)
 }
 
 main().catch((error) => {

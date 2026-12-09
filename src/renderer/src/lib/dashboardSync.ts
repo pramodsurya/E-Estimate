@@ -34,6 +34,7 @@ import {
 } from './projectData'
 import { scopedLeadRateAddition } from './leadApplications'
 import { calculateRateAnalysis, fetchRateAnalysis, prepareRateAnalysis } from './rateAnalysis'
+import { NativeRateAnalysisError } from './nativeRateAnalysis'
 import { fetchGstRateRules } from './projectTax'
 import {
   fetchSeigniorageCharges,
@@ -386,7 +387,8 @@ async function dashboardRateFromRecipe(recipe: RateAnalysisRecipe): Promise<numb
     const summary = await calculateRateAnalysis(recipe)
     const rate = summary.ratePerUnit
     return Number.isFinite(rate) ? rate : null
-  } catch {
+  } catch (reason) {
+    if (reason instanceof NativeRateAnalysisError) throw reason
     return null
   }
 }
@@ -834,6 +836,16 @@ function projectWithLeadApplicationUpdates(
   }
 }
 
+export function projectWithDashboardSnapshot(
+  project: EestimateProject,
+  dashboardSnapshot: DashboardDataSnapshot
+): EestimateProject {
+  return {
+    ...projectWithLeadApplicationUpdates(project, dashboardSnapshot.leadApplicationUpdates ?? []),
+    dashboardSnapshot
+  }
+}
+
 /**
  * Re-price ordinary lead charges at the year being synced.
  *
@@ -1261,23 +1273,12 @@ export async function syncProjectDashboardSnapshot(
 ): Promise<DashboardDataSnapshot> {
   // Project Sync deliberately invokes the same total-dashboard operations in
   // dependency order. Each step receives the stored output of the prior step.
-  const withSnapshot = (
-    source: EestimateProject,
-    dashboardSnapshot: DashboardDataSnapshot
-  ): EestimateProject => ({
-    ...projectWithLeadApplicationUpdates(
-      source,
-      dashboardSnapshot.leadApplicationUpdates ?? []
-    ),
-    dashboardSnapshot
-  })
-
   // Lead feeds DATA, DATA gives the components their rates and descriptions,
   // and Seigniorage is charged on the quantities those components settle on.
   const lead = await syncLeadDashboardSnapshot(project, items)
-  const afterLead = withSnapshot(project, lead)
+  const afterLead = projectWithDashboardSnapshot(project, lead)
   const data = await syncDataDashboardSnapshot(afterLead, items)
-  const afterData = withSnapshot(afterLead, data)
+  const afterData = projectWithDashboardSnapshot(afterLead, data)
   const topLevelComponents = project.root.children.filter(
     (node) => node.kind === 'component'
   )
@@ -1286,7 +1287,7 @@ export async function syncProjectDashboardSnapshot(
     data,
     topLevelComponents
   )
-  const afterComponents = withSnapshot(afterData, components)
+  const afterComponents = projectWithDashboardSnapshot(afterData, components)
   // Carries the compiled component output forward: the seigniorage step layers
   // its charge and policy tables onto the snapshot it is given.
   const seigniorage = await syncSeigniorageDashboardSnapshot(afterComponents)

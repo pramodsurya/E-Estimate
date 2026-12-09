@@ -184,11 +184,10 @@ export default function LeadDashboard(): JSX.Element | null {
     setError('')
     try {
       const next = await syncLeadDashboardSnapshot(project)
-      if (useStore.getState().project !== project) {
+      if (!setDashboardSnapshot(project, next)) {
         setError('Lead changed while Sync was running. Sync again before opening output.')
         return false
       }
-      setDashboardSnapshot(next)
       const synced = useStore.getState().project
       const ready = Boolean(
         synced &&

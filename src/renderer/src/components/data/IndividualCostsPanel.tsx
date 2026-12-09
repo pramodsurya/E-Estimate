@@ -13,11 +13,9 @@ import {
   type ProjectCostRecipe,
 } from "../../lib/projectIndividualCosts";
 import {
-  dashboardContextMatches,
   syncDataDashboardSnapshot,
   syncProjectDashboardSnapshot,
   collectDashboardItems,
-  dashboardComponentCompileSignature,
 } from "../../lib/dashboardSync";
 import { useStore } from "../../store/useStore";
 import SorPicker from "../sor/SorPicker";
@@ -250,22 +248,13 @@ function IndividualCostsEditor(): JSX.Element {
       const snapshot = items.length
         ? await syncProjectDashboardSnapshot(snapshotProject, items)
         : await syncDataDashboardSnapshot(snapshotProject);
-      const latest = useStore.getState().project;
-      if (
-        latest?.id === snapshotProject.id &&
-        dashboardContextMatches(snapshot, latest) &&
-        dashboardComponentCompileSignature(snapshotProject, items) ===
-          dashboardComponentCompileSignature(
-            latest,
-            collectDashboardItems(latest.root),
-          )
-      ) {
-        useStore.getState().setDashboardSnapshot(snapshot);
+      if (useStore.getState().setDashboardSnapshot(snapshotProject, snapshot)) {
         setMessage("Applied. DATA and estimate rates updated.");
-      } else
+      } else {
         setMessage(
-          "Rates saved. Project changed during calculation; its latest settings will be used.",
+          "Rates saved. Project changed during calculation. Sync again to update the estimate.",
         );
+      }
     } catch (e) {
       setMessage(
         `Rates saved. Some DATA remains pending: ${e instanceof Error ? e.message : String(e)}`,

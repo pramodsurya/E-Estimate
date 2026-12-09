@@ -124,12 +124,12 @@ async function convertLm1ToEestimate({
 
   console.log(`\nSuccessfully Synced ${syncResult.syncedItemCount} Items!`);
   console.log('Component Cost Breakdown:');
-  for (const [compId, total] of Object.entries(syncResult.componentTotals || {})) {
-    const compNode = project.root.children.find(c => c.id === compId);
-    console.log(`  - ${compNode?.name || compId}: ₹ ${(Number(total) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+  for (const component of project.root.children.filter(node => node.kind === 'component')) {
+    const total = syncResult.componentTotals[component.id] ?? 0;
+    console.log(`  - ${component.name}: ₹ ${total.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
   }
   console.log(`Total Civil Works Cost: ₹ ${(syncResult.totalCivilCost || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
-  console.log(`GST (18%): ₹ ${(syncResult.gstAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+  console.log(`GST (${syncResult.gstPercent}%): ₹ ${(syncResult.gstAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
   console.log(`Estimated Project Cost including GST: ₹ ${(syncResult.totalWithGst || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
   console.log(`\nOutput saved to: ${outputPath}`);
 

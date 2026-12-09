@@ -12,7 +12,7 @@ The server implements 18 civil engineering operations directly on top of the nat
 | :--- | :--- | :--- |
 | `search_ssr_items` | Searches Supabase SSR database by keyword, description, or code prefix with 2026-27 published rates. | `query`, `limit`, `sorYear` |
 | `resolve_item` | Intelligently resolves messy codes (e.g. `IRR-CCDW-2-25 & MORTH 21.07`) against Supabase `ssr_item` and `ssr_year`, verifies recipes, handles KG-to-TONNE unit conversions, and safely classifies non-SSR items as `OTHERS`. | `rawCodeOrDescription`, `sorYear`, `originalRate`, `originalUnit` |
-| `sync_project_costs` | Orchestrates complete project cost calculation. Connects to Supabase to fetch authoritative DATA recipes, computes rates, rolls up quantities, calculates GST (18%) and seigniorage, and updates `dashboardSnapshot`. | `projectPath` |
+| `sync_project_costs` | Fetches DATA recipes, calculates rates, updates `dashboardSnapshot`, and returns the Project Abstract totals with the project's GST and charge settings. | `projectPath` |
 | `import_excel_to_project` | Intelligently imports an engineering estimate Excel folder into a fully resolved `.eestimate` file. | `inputDir`, `outputPath`, `projectName`, `sorYear` |
 | `create_project` | Creates a new `.eestimate` project with Front Cover & Introduction pages. | `name`, `sorYear`, `location`, `projectPath` |
 | `load_project` | Loads an existing `.eestimate` project into the active MCP session. | `projectPath` |
@@ -127,7 +127,7 @@ Supports targeted updates without re-sending the whole recipe:
 ### 4. Automatic Project Cost Rollup & Sync
 When items in the project tree reference a custom DATA code:
 1. `add_item_to_component` automatically links `categoryKey: 'project_data'`, binds `projectDataId`, and sets `itemSource: 'SSR'`.
-2. `sync_project_costs` evaluates the DATA recipe, calculates the exact unit rate per CUM/SQM, multiplies by the item's measurement book quantity, and adds contractor GST (18%) and seigniorage into the project abstract!
+2. `sync_project_costs` uses the same Project Abstract as the desktop dashboard. The response includes the civil works subtotal, the resolved GST rate and amount, and the rounded grand total in `totalWithGst`.
 
 ---
 
@@ -135,6 +135,9 @@ When items in the project tree reference a custom DATA code:
 
 ### In npm:
 ```bash
+# Build the native calculator used by headless cost sync
+cargo build --locked --manifest-path src-tauri/estimate-core/Cargo.toml --bin rate_analysis_cli
+
 # Start MCP server over stdio
 npm run mcp
 

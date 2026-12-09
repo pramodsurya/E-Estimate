@@ -217,21 +217,14 @@ export default function SeigniorageDashboard(): JSX.Element {
     setError('')
     try {
       const next = await syncSeigniorageDashboardSnapshot(project)
-      const current = useStore.getState().project
-      if (!current || current.id !== project.id) return false
-      if (current !== project) {
+      if (!setDashboardSnapshot(project, next)) {
         setError('Seigniorage changed while Sync was running. Sync again before opening output.')
         return false
       }
-      if (!dashboardContextMatches(next, current)) {
-        setError('Seigniorage Sync became stale before it could be stored.')
-        return false
-      }
-      setDashboardSnapshot(next)
       const synced = useStore.getState().project
       if (
         !synced ||
-        synced.id !== current.id ||
+        synced.id !== project.id ||
         !dashboardContextMatches(synced.dashboardSnapshot, synced) ||
         !synced.dashboardSnapshot?.seigniorageSyncedAt ||
         synced.dashboardSnapshot.seigniorageCompileSignature !==

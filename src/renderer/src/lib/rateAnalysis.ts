@@ -15,6 +15,7 @@ import {
   fetchMonthlyMaterials
 } from './materialRates'
 import type { MaterialRateOverride, ProjectNode } from '../types/project'
+import { nativeRateAnalysis } from './nativeRateAnalysis'
 import type {
   RateAnalysisCalculationTrace,
   RateAnalysisFigure,
@@ -165,14 +166,14 @@ export async function prepareRateAnalysis(recipe: RateAnalysisRecipe): Promise<R
 
 export async function calculateRateAnalysis(recipe: RateAnalysisRecipe): Promise<RateAnalysisSummary> {
   recipe = await prepareRateAnalysis(recipe)
-  const result = await window.api.rateAnalysis.calculate(recipe)
+  const result = await nativeRateAnalysis().calculate(recipe)
   if(recipe.itemSource==='MORTH' && typeof result.costReady!=='boolean')throw new Error('The updated native MoRTH calculator is required. Restart the desktop app after building it.')
   if(result.costReady===false) throw new Error(`MoRTH starting cost pending: ${(result.missing ?? recipe.morth?.pending ?? []).join('; ')}`)
   return result
 }
 
 export async function calculateBaseRateAnalysis(recipe: RateAnalysisRecipe): Promise<RateAnalysisSummary> {
-  const result=await window.api.rateAnalysis.calculateBase(recipe)
+  const result = await nativeRateAnalysis().calculateBase(recipe)
   if(result.costReady===false)throw new Error(`MoRTH starting cost pending: ${(result.missing ?? []).join('; ')}`)
   return result
 }
@@ -512,10 +513,13 @@ export async function recalculateRateAnalysis(recipe: RateAnalysisRecipe): Promi
         return isEmptyHeading ? null : numberValue(line.amount)
       }
     )
-    let total = retainedPublishedTotal
+    // A custom DATA section with no costs has a known total of zero.
+    const calculatedSectionTotal = structured.total ??
+      (recipe.categoryKey === 'project_data' && structured.complete ? 0 : null)
+    const total = retainedPublishedTotal
       ? roundMoney(storedSectionTotal)
-      : structured.total ?? roundMoney(storedSectionTotal)
-    if (!retainedPublishedTotal && structured.total === null) {
+      : calculatedSectionTotal ?? roundMoney(storedSectionTotal)
+    if (!retainedPublishedTotal && calculatedSectionTotal === null) {
       calculationWarnings.push(
         `${section.label} could not be safely derived because ${structured.unverifiableRows} contributing row(s) lack an amount; the published section total was retained.`
       )

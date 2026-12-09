@@ -142,11 +142,10 @@ export default function DataDashboard(): JSX.Element | null {
       const current = useStore.getState().project
       if (!current || current.id !== project.id) return false
       const next = await syncDataDashboardSnapshot(current)
-      if (useStore.getState().project !== current) {
+      if (!setDashboardSnapshot(current, next)) {
         setError('DATA changed while Sync was running. Sync again before opening output.')
         return false
       }
-      setDashboardSnapshot(next)
       const synced = useStore.getState().project
       const ready = Boolean(
         synced &&

@@ -126,13 +126,11 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
       // Quantity-bearing template/items are already persisted locally. Reading
       // the latest tree here is the quantity phase; DATA recompile follows it.
       const next = await syncDataDashboardSnapshot(current)
-      if (useStore.getState().project !== current) {
+      const snapshot = compileComponentDashboardSnapshots(current, next, [currentNode])
+      if (!setDashboardSnapshot(current, snapshot)) {
         setSyncError('Component changed while Sync was running. Sync again before opening output.')
         return false
       }
-      setDashboardSnapshot(
-        compileComponentDashboardSnapshots(current, next, [currentNode])
-      )
       const synced = useStore.getState().project
       const syncedNode = synced ? findNode(synced.root, node.id) : null
       const syncedSnapshot = synced?.dashboardSnapshot

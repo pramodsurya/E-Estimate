@@ -419,10 +419,11 @@ export default function RateAnalysisDashboard(): JSX.Element {
     setNotice('')
     try {
       const next = await syncDataDashboardSnapshot(sourceProject)
-      if (useStore.getState().project?.id === sourceProject.id) {
-        setDashboardSnapshot(next)
-        setNotice('All project DATA has been refreshed from the active sources.')
+      if (!setDashboardSnapshot(sourceProject, next)) {
+        setError('Project changed during DATA sync. Sync again.')
+        return
       }
+      setNotice('All project DATA has been refreshed from the active sources.')
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {

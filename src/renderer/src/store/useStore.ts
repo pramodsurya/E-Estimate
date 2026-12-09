@@ -787,7 +787,7 @@ interface StoreState {
   setNodeFinalCell: (id: string, cell: { row: number; column: number } | null) => void
   setNodeRate: (id: string, rate: number | null) => void
   updateMeta: (patch: Partial<ProjectMeta>) => void
-  setDashboardSnapshot: (snapshot: DashboardDataSnapshot) => void
+  setDashboardSnapshot: (sourceProject: EestimateProject, snapshot: DashboardDataSnapshot) => boolean
   syncTemplateComponents: () => void
   setSeigniorageSlabThickness: (itemNodeId: string, thicknessMm: number | null) => void
   addMiscellaneousItem: (item: Omit<ProjectMiscellaneousItem, 'id' | 'createdAt'>) => void
@@ -2366,33 +2366,28 @@ export const useStore = create<StoreState>((set, get) => {
       })
     },
 
-    setDashboardSnapshot: (snapshot) => {
-      set((state) => {
-        if (!state.project) return state
-        const chart = normalizeLeadChart(state.project.leadChart)
-        const applicationUpdates = new Map(
-          (snapshot.leadApplicationUpdates ?? []).map((application) => [
-            application.id,
-            application
-          ])
-        )
-        return {
-          project: {
-            ...state.project,
-            leadChart: applicationUpdates.size
-              ? {
-                  ...chart,
-                  applications: (chart.applications ?? []).map(
-                    (application) => applicationUpdates.get(application.id) ?? application
-                  )
-                }
-              : state.project.leadChart,
-            dashboardSnapshot: snapshot,
-            updatedAt: new Date().toISOString()
-          },
-          dirty: true
+    setDashboardSnapshot: (sourceProject, snapshot) => {
+      // Project edits replace the project object, including edits within one timestamp.
+      if (get().project !== sourceProject) return false
+      let leadChart = sourceProject.leadChart
+      if (snapshot.leadApplicationUpdates?.length) {
+        const chart = normalizeLeadChart(leadChart)
+        const updates = new Map(snapshot.leadApplicationUpdates.map((application) => [application.id, application]))
+        leadChart = {
+          ...chart,
+          applications: (chart.applications ?? []).map((application) => updates.get(application.id) ?? application)
         }
+      }
+      set({
+        project: {
+          ...sourceProject,
+          leadChart,
+          dashboardSnapshot: snapshot,
+          updatedAt: new Date().toISOString()
+        },
+        dirty: true
       })
+      return true
     },
 
     syncTemplateComponents: () => {
@@ -2967,7 +2962,8 @@ export const useStore = create<StoreState>((set, get) => {
         if (s.past.length === 0 || !s.project) return s
         const prev = s.past[s.past.length - 1]
         return {
-          project: prev,
+          // Restoring history starts a new revision for in-flight calculations.
+          project: { ...prev },
           past: s.past.slice(0, -1),
           future: [s.project, ...s.future].slice(0, MAX_HISTORY),
           dirty: true
@@ -2980,7 +2976,7 @@ export const useStore = create<StoreState>((set, get) => {
         if (s.future.length === 0 || !s.project) return s
         const next = s.future[0]
         return {
-          project: next,
+          project: { ...next },
           past: [...s.past, s.project].slice(-MAX_HISTORY),
           future: s.future.slice(1),
           dirty: true

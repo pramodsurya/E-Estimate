@@ -199,11 +199,10 @@ export default function TitleDashboard(): JSX.Element | null {
       if (!current || current.id !== project.id) return false
       const currentItems = collectProjectItems(current.root)
       const next = await syncProjectDashboardSnapshot(current, currentItems)
-      if (useStore.getState().project !== current) {
+      if (!setDashboardSnapshot(current, next)) {
         setLoadError('Project changed while Sync was running. Sync again before opening output.')
         return false
       }
-      setDashboardSnapshot(next)
       const synced = useStore.getState().project
       if (!synced || synced.id !== current.id || !projectDashboardIsReady(synced)) {
         setLoadError('Project Sync finished without producing a valid output snapshot.')

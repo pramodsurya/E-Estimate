@@ -9,7 +9,6 @@ import {
 import { collectMorthAppendices } from "../../lib/morthAppendices";
 import {
   collectDashboardItems,
-  dashboardContextMatches,
   syncDataDashboardSnapshot,
   syncProjectDashboardSnapshot,
 } from "../../lib/dashboardSync";
@@ -85,16 +84,13 @@ export default function MiscellaneousCostsPanel({
       const snapshot = items.length
         ? await syncProjectDashboardSnapshot(current, items)
         : await syncDataDashboardSnapshot(current);
-      const latest = useStore.getState().project;
-      if (
-        latest?.id === current.id &&
-        dashboardContextMatches(snapshot, latest)
-      )
-        useStore.getState().setDashboardSnapshot(snapshot);
+      const applied = useStore.getState().setDashboardSnapshot(current, snapshot);
       setDraft({});
       setConditions({});
       setEditing(undefined);
-      setMessage("Percentages applied to project DATA.");
+      setMessage(applied
+        ? "Percentages applied to project DATA."
+        : "Percentages saved. Project changed during calculation. Sync again to update DATA.");
     } catch (e) {
       setMessage(
         `Settings saved; recalculation needs attention: ${e instanceof Error ? e.message : String(e)}`,
