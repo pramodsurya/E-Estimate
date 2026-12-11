@@ -1,8 +1,4 @@
-// Validates the single-item, spreadsheet-only Typst template. The sheet body is
-// rendered faithfully through `worksheetToTypst` (the Typst twin of the HTML
-// path), so gridlines/merges/widths/formatting survive; item identity + signature
-// are runtime inputs. Builds data from a fixture, resolves the source, then
-// compiles it to a real PDF with the NodeCompiler.
+// Validates Typst rendering of item documents and their print settings.
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -33,8 +29,6 @@ rawModule._load = function (request, parent, isMain) {
 
 const root = path.resolve(__dirname, '..')
 
-// A .ts loader so `itemTypst.ts` can require the real `./worksheetTypst`,
-// `./printRender`, `./univerSpreadsheet`, `./documentSettings` (all pure TS).
 require.extensions['.ts'] = function (module, filename) {
   const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: {
@@ -84,44 +78,6 @@ const api = loadTsModule(path.join(root, 'src/renderer/src/lib/typist-output/ite
 })
 const documentTypstApi = require(path.join(root, 'src/renderer/src/lib/typist-output/documentTypst.ts'))
 
-const item = {
-  id: 'item-1',
-  name: 'Excavation in Bed of Canal',
-  itemCode: 'IRR-CAW-7-1',
-  itemDescription: 'Excavation in soft soil including dressing.',
-  itemUnit: 'cum',
-  unit: 'cum',
-  itemEditorType: 'spreadsheet',
-  finalCell: 10.5,
-  print: { range: { startRow: 0, startColumn: 0, endRow: 3, endColumn: 2 }, showGridlines: true },
-  charts: [
-    {
-      id: 'ch-1',
-      type: 'bar',
-      title: 'Excavation Profile',
-      position: { startX: 50, startY: 120, width: 150, height: 100 },
-      png: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-    }
-  ],
-  spreadsheet: {
-    styles: { head: { ht: 2, bl: 1, bg: { rgb: '#f1f3f5' } }, num: { ht: 3 } },
-    sheetOrder: ['sheet-1'],
-    sheets: {
-      'sheet-1': {
-        columnCount: 3,
-        defaultColumnWidth: 80,
-        columnData: { 0: { w: 40 }, 1: { w: 200 }, 2: { w: 90 } },
-        cellData: {
-          0: { 0: { v: 'Sl', s: 'head' }, 1: { v: 'Description', s: 'head' }, 2: { v: 'Qty', s: 'head' } },
-          1: { 0: { v: 1, s: 'num' }, 1: { v: 'I. Reach 0 to 1 km' }, 2: { v: '500.00', s: 'num' } },
-          2: { 0: { v: 2, s: 'num' }, 1: { v: 'II. Reach 1 to 2 km' }, 2: { v: '350.00', s: 'num' } },
-          3: { 0: { v: 3, s: 'num' }, 1: { v: 'Total' }, 2: { v: '850.00', s: 'num' } }
-        }
-      }
-    }
-  }
-}
-
 const project = {
   id: 'proj-1',
   meta: { name: 'Tank Restoration Project' },
@@ -132,79 +88,11 @@ const project = {
   }
 }
 
-// 1. Runtime data (item identity + signature + page setup)
-const data = api.buildItemSheetRenderData(project, item)
-assert.equal(data.item, 'Excavation in Bed of Canal')
-assert.equal(data.final.qty, '10.50')
-assert.equal(data.final.rate, '185.50')
-assert.equal(data.signature.length, 1)
-assert.equal(data.setup.paper, 'a4')
-assert.equal(data.setup.flipped, false)
-assert.equal(data.setup.fontSizePt, 11)
-assert.ok(Array.isArray(data.setup.fontFamily) && data.setup.fontFamily.length > 0)
-assert.equal(data.images.length, 1, 'contains 1 chart image')
-assert.equal(data.images[0].path, 'images/chart_1.png')
-assert.equal(data.gallery.length, 1, 'contains 1 gallery item')
-
-const shadowFiles = api.itemSheetShadowFiles(item)
-assert.ok(shadowFiles['images/chart_1.png'], 'shadow file extracted for chart')
-
-// 2. The default template embeds a faithful sheet table rendered natively via #render-univer-sheet
-const source = api.resolvedItemSheetTypstSource(project, item)
-assert.match(source, /#table\(/, 'emits a Typst table')
-assert.match(source, /render-univer-sheet/, 'calls render-univer-sheet')
-assert.match(source, /stroke: cell-stroke|show-gridlines/, 'keeps gridline strokes')
-// The page setup is directly injected into the template as concrete Typst settings
-// (#set page / #set text), without abstract variables.
-assert.match(source, /#set page\(/, 'template declares the page')
-assert.match(source, /paper: "a4"/, 'page paper is directly set without variable')
-assert.match(source, /E-Estimate document settings: begin/, 'injects live document settings block')
-assert.equal(
-  /Final Quantity[\s\S]*Amount/.test(source),
-  false,
-  'default layout has no Final summary block'
-)
-assert.equal(
-  /item-cells\(/.test(source),
-  false,
-  'no longer uses the thin data-dump cell builder'
-)
-
-// 3. Compile to a real PDF with in-memory shadow virtual files
-const inputs = api.itemSheetCompileInputs(project, item)
-const compiler = NodeCompiler.create({ workspace: root })
-
-for (const [vpath, b64] of Object.entries(shadowFiles)) {
-  const clean = b64.replace(/^data:[^;]+;base64,/, '')
-  compiler.mapShadow(path.resolve(root, vpath), Buffer.from(clean, 'base64'))
-}
-
-let svg
-let pdf
-try {
-  svg = compiler.svg({ mainFileContent: source, inputs })
-  assert(svg.length > 0, 'SVG rendered')
-  const text = svg.replace(/<[^>]*>/g, '').replace(/&[a-z]+;/g, ' ')
-  assert(text.includes('Excavation in Bed of Canal'), 'item title in SVG')
-  assert(text.includes('I. Reach 0 to 1 km'), 'row description in SVG')
-  assert(text.includes('Assistant Engineer'), 'signatory in SVG')
-
-  pdf = compiler.pdf({ mainFileContent: source, inputs })
-  const auditApi = loadTsModule(path.join(root, 'src/renderer/src/lib/typist-output/printContentAudit.ts'), {})
-  const audit = auditApi.preparePrintAudit(inputs)
-  assert.deepEqual(auditApi.auditPrintContent(audit.obligations, compiler.query({ mainFileContent: source, inputs: audit.inputs }, { selector: 'metadata', field: 'value' })), [], 'default item sheet satisfies current content obligations')
-  assert(pdf.length > 4000, 'PDF rendered')
-} finally {
-  compiler.resetShadow()
-}
-
-console.log(`Item Typst (faithful sheet + images): all assertions passed (${pdf.length} bytes PDF compiled)`)
-
 // SOR headings use the book's printable wording without the catalogue key,
 // including when a previously saved template still references EE.code.
 const sorItem = {
-  ...item, id: 'sor-item', itemSource: 'SOR', itemCode: 'SOR-P01-T01-R0090',
-  name: 'Old catalogue name', itemDescription: 'Old catalogue description', charts: [],
+  itemEditorType: 'document', id: 'sor-item', itemSource: 'SOR', itemCode: 'SOR-P01-T01-R0090',
+  name: 'Old catalogue name', itemDescription: 'Old catalogue description',
   sorCatalogue: { annual: { item_code: '96', to_be_printed: { description: 'Benching old embankment slopes 0.45 X 0.45 M' } } }
 }
 const sorData = api.buildItemSheetRenderData(project, sorItem)
@@ -247,24 +135,6 @@ assert.equal(parsed.margins.left, 18, 'parses left margin from code')
 assert.equal(parsed.fontSizePt, 11, 'parses font size from code')
 assert.equal(parsed.fontFamily, 'times', 'parses times font family from code')
 console.log('Bidirectional Document Setup parser: all assertions passed')
-
-// A multi-item workbook prints once as a sheet page. Item descriptions and
-// final quantities stay in the BOQ data, outside this page's layout.
-const sharedA = { ...item, id: 'shared-a', name: 'First item', itemCode: 'A-1', sharedSheetId: 'group-1', sharedSheetName: 'Measurement Sheet', children: [], charts: [], finalCell: { row: 3, column: 2 } }
-const sharedB = { ...item, id: 'shared-b', name: 'Second item', itemCode: 'B-2', sharedSheetId: 'group-1', sharedSheetName: 'Measurement Sheet', children: [], charts: [], finalCell: { row: 2, column: 2 } }
-const sharedProject = { ...project, root: { id: 'root', kind: 'title', name: 'Root', children: [sharedA, sharedB] } }
-assert.equal(api.itemSheetScopeKey(sharedA), api.itemSheetScopeKey(sharedB), 'members share one Print Studio scope')
-const sharedData = api.buildItemSheetRenderData(sharedProject, sharedA)
-assert.equal(sharedData.description, '', 'shared page has no item description')
-assert.equal(sharedData.code, '', 'shared page has no individual item code')
-assert.equal(sharedData.item, 'Measurement Sheet')
-const sharedSource = api.resolvedItemSheetTypstSource(sharedProject, sharedA)
-const sharedCompiler = NodeCompiler.create({ workspace: root })
-const sharedSvg = sharedCompiler.svg({ mainFileContent: sharedSource, inputs: api.itemSheetCompileInputs(sharedProject, sharedA) })
-assert(sharedSvg.includes('I. Reach 0 to 1 km'), 'shared sheet grid renders')
-assert(!sharedSvg.includes('First item') && !sharedSvg.includes('Second item'), 'no member heading is printed')
-assert(sharedCompiler.pdf({ mainFileContent: sharedSource, inputs: api.itemSheetCompileInputs(sharedProject, sharedA) }).length > 4000)
-sharedCompiler.resetShadow()
 
 // 5. Test Univer Document item with itemdoc.typ
 const docItem = {
@@ -543,23 +413,3 @@ try {
   tableCompiler.resetShadow()
 }
 console.log(`Document table structure: all assertions passed (${tablePdf.length} bytes PDF compiled)`)
-
-// 6. Test Spreadsheet Final Cell Gate & Expansion
-const finalNumberMod = loadTsModule(path.join(root, 'src/renderer/src/lib/finalNumber.ts'), {
-  './univerSpreadsheet': { isUniverWorkbookData: () => false },
-  './documentFinal': { resolveDocumentFinal: () => ({ value: null }) },
-  './projectItems': { rateAnalysisOverrideForNode: () => null, projectItemGroupIndex: () => new Map(), projectItemKey: () => '' },
-  './leadApplications': { scopedLeadRateAddition: () => 0 },
-  './rateAnalysis': { calculateRateAnalysis: () => ({ ratePerUnit: 0 }) }
-})
-const { isFinalCellInPrintRange, expandRangeToIncludeFinalCell } = finalNumberMod
-
-const testRange = { startRow: 0, startColumn: 0, endRow: 5, endColumn: 3 }
-assert.equal(isFinalCellInPrintRange(testRange, { row: 2, column: 2 }), true, 'final cell is inside print range')
-assert.equal(isFinalCellInPrintRange(testRange, { row: 8, column: 2 }), false, 'final cell row outside print range is gated')
-assert.equal(isFinalCellInPrintRange(testRange, { row: 2, column: 5 }), false, 'final cell col outside print range is gated')
-assert.equal(isFinalCellInPrintRange(testRange, null), true, 'no gate when final cell is null')
-
-const expanded = expandRangeToIncludeFinalCell(testRange, { row: 8, column: 5 })
-assert.deepEqual(expanded, { startRow: 0, startColumn: 0, endRow: 8, endColumn: 5 }, 'expands range to include final cell')
-console.log('Spreadsheet Final Cell Gate: all assertions passed')

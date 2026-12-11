@@ -32,9 +32,8 @@ export default defineConfig(({ command }) => {
     },
     optimizeDeps: {
       include: [
+        "sql.js",
         "@univerjs/core",
-        "@univerjs/preset-sheets-core",
-        "@univerjs/preset-sheets-drawing",
         "@univerjs/preset-docs-core",
         "@univerjs/preset-docs-drawing",
         "leaflet",

@@ -1,5 +1,6 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use tauri::Manager;
+use crate::workbook_store::WorkbookStore;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::{DialogExt, FilePath};
@@ -49,21 +50,6 @@ fn sanitize(name: &str) -> String {
     }
 }
 
-fn write_project(path: &Path, data: &serde_json::Value) -> Result<(), String> {
-    let tmp = path.with_extension(format!("eestimate.{}.tmp", std::process::id()));
-    let json = serde_json::to_string(data).map_err(|e| e.to_string())?;
-    fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        e.to_string()
-    })
-}
-
-fn read_project(path: &Path) -> Result<serde_json::Value, String> {
-    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&raw).map_err(|e| e.to_string())
-}
-
 fn path_from_file(file: FilePath) -> Option<PathBuf> {
     match file {
         FilePath::Path(path) => Some(path),
@@ -98,7 +84,7 @@ pub async fn project_save(
     }
 
     let target = target.ok_or_else(|| "No save path selected.".to_string())?;
-    write_project(&target, &payload.data)?;
+    app.state::<WorkbookStore>().write_project(&target, payload.data).map_err(|e| e.to_string())?;
     add_recent(
         &app,
         target.to_string_lossy().to_string(),
@@ -130,7 +116,7 @@ pub async fn project_save_as(
         });
     };
     let target = path_from_file(file).ok_or_else(|| "Invalid save path.".to_string())?;
-    write_project(&target, &payload.data)?;
+    app.state::<WorkbookStore>().write_project(&target, payload.data).map_err(|e| e.to_string())?;
     add_recent(
         &app,
         target.to_string_lossy().to_string(),
@@ -162,7 +148,7 @@ pub async fn cluster_save_as(
         });
     };
     let target = path_from_file(file).ok_or_else(|| "Invalid save path.".to_string())?;
-    write_project(&target, &payload.data)?;
+    app.state::<WorkbookStore>().write_project(&target, payload.data).map_err(|e| e.to_string())?;
     add_recent(
         &app,
         target.to_string_lossy().to_string(),
@@ -222,7 +208,7 @@ pub async fn project_open_path(app: tauri::AppHandle, path: String) -> Result<Op
 }
 
 fn open_path_internal(app: &tauri::AppHandle, path: PathBuf) -> Result<OpenResult, String> {
-    match read_project(&path) {
+    match app.state::<WorkbookStore>().read_project(&path) {
         Ok(data) => {
             let name = data
                 .get("meta")
@@ -243,7 +229,7 @@ fn open_path_internal(app: &tauri::AppHandle, path: PathBuf) -> Result<OpenResul
                 canceled: false,
                 path: Some(path.to_string_lossy().to_string()),
                 data: None,
-                error: Some(err),
+                error: Some(err.to_string()),
             })
         }
     }

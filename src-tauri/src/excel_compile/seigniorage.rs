@@ -2,7 +2,6 @@ use super::common::{col_letter, write_opt_number};
 use super::grid::wrap_text_height;
 use super::models::*;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, XlsxError};
-use std::collections::HashMap;
 
 // ============================================================================
 // Seigniorage statement workbook ("Seigniorage Statement" sheet).
@@ -52,7 +51,6 @@ pub(crate) struct SeigniorageSheetRefs {
     pub total_dmft: String,
     pub total_smet: String,
     pub total_permit: String,
-    pub lead_weights: HashMap<String, Vec<String>>,
 }
 
 fn excel_sheet_ref(name: &str) -> String {
@@ -231,7 +229,6 @@ pub(crate) fn write_excel_seigniorage_sheet(
     let mut r: u32 = 8;
     let mut sl: u32 = 1;
     let mut subtotal_rows: Vec<u32> = Vec::new();
-    let mut lead_weights: HashMap<String, Vec<String>> = HashMap::new();
 
     if payload.groups.iter().all(|g| g.rows.is_empty()) {
         ws.merge_range(
@@ -349,15 +346,7 @@ pub(crate) fn write_excel_seigniorage_sheet(
                         col_letter(helper_col),
                         excel
                     );
-                    refs.push(cell_ref.clone());
-                    if let Some(variant_id) =
-                        term.lead_variant_id.as_ref().filter(|id| !id.is_empty())
-                    {
-                        lead_weights
-                            .entry(variant_id.clone())
-                            .or_default()
-                            .push(cell_ref);
-                    }
+                    refs.push(cell_ref);
                 }
                 ws.write_formula_with_format(
                     r,
@@ -813,6 +802,5 @@ pub(crate) fn write_excel_seigniorage_sheet(
         total_dmft: format!("{sheet}!$J${grand1}"),
         total_smet: format!("{sheet}!$K${grand1}"),
         total_permit: format!("{sheet}!$L${grand1}"),
-        lead_weights,
     })
 }

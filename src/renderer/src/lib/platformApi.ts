@@ -126,6 +126,9 @@ export function createBrowserApi(): EestimateApi {
     excel: {
       compile: async () => ({ ok: false, error: BROWSER_HINT })
     },
+    gridcraft: {
+      run: async () => { throw new Error(BROWSER_HINT) }
+    },
     image: {
       embedRemote: (url) => browserEmbedRemote(url)
     },

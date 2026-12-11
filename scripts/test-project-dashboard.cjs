@@ -137,16 +137,26 @@ async function runTests() {
 
   const payload = projectExcel.buildProjectDashboardPayload(fixture())
   const itemSettingsInput = fixture()
-  itemSettingsInput.components[0].detailPrintSettings = [{
+  const mixed = itemSettingsInput.components[0]
+  mixed.details[1] = {
+    name: 'Pitching', grid: grid([{ r: 0, c: 1, value: 5 }], [20, 14]), qtyRef: { r: 0, c: 1 }
+  }
+  mixed.detailPrintSettings = [{
     pageSize: 'A3',
     orientation: 'landscape',
     marginsMm: { top: 10, right: 11, bottom: 12, left: 13 },
     fontName: 'Arial',
     fontSizePt: 9
-  }, null]
+  }, {
+    pageSize: 'A4', orientation: 'portrait',
+    marginsMm: { top: 20, right: 15, bottom: 20, left: 25 },
+    fontName: 'Times New Roman', fontSizePt: 11
+  }]
   const separateItemPayload = projectExcel.buildProjectDashboardPayload(itemSettingsInput)
   const separateItemTab = separateItemPayload.sheets.find((sheet) => sheet.name === 'Main Canal_1_Earthwork')
   assert.equal(separateItemTab.printSettings.pageSize, 'A3', 'project Excel keeps item page settings on its own tab')
+  assert.equal(sheetOf(separateItemPayload, 'Main Canal_2_Pitching').printSettings.orientation, 'portrait')
+  assert.equal(cellAt(sheetOf(separateItemPayload, 'Abstract_Main Canal'), 4, 3).formula, "='Main Canal_2_Pitching'!B1")
   assert.equal(separateItemPayload.sheets.some((sheet) => sheet.name === 'Detailed_Main Canal'), false, 'item settings prevent a combined Detailed tab')
   const abstractExcel = loadTsModule(
     path.join(root, 'src/renderer/src/lib/excel-output/generalAbstractExcel.ts')
@@ -208,12 +218,12 @@ async function runTests() {
   assert.equal(signedPayload.coverCostRef, payload.coverCostRef, 'signatures do not move the cover link')
 
   const withPages = fixture()
-  withPages.rootPages = [{ name: 'Page_Introduction_Pintro', grid: grid([{ r: 0, c: 0, value: 'Intro' }], [50]), landscape: false }]
+  withPages.rootPages = [{ name: 'Introduction', grid: grid([{ r: 0, c: 0, value: 'Intro' }], [50]), landscape: false }]
   withPages.components[0].pages = [{ name: 'Page_Notes_Pnotes', grid: grid([{ r: 0, c: 0, value: 'Notes' }], [50]), landscape: true }]
   const pagePayload = projectExcel.buildProjectDashboardPayload(withPages)
   assert.deepEqual(
     pagePayload.sheets.map((s) => s.name),
-    ['Page_Introduction_Pintro', 'Gen Abstract', 'Abstract_Main Canal', 'Detailed_Main Canal', 'Page_Notes_Pnotes'],
+    ['Introduction', 'Gen Abstract', 'Abstract_Main Canal', 'Detailed_Main Canal', 'Page_Notes_Pnotes'],
     'root/component pages use their prebuilt standalone grids in project order'
   )
 

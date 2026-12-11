@@ -1,13 +1,4 @@
-/**
- * Per-component Excel detail preparation, shared by the Component Dashboard
- * export and the Project Dashboard export.
- *
- * Index-aligned with the abstract direct rows (same direct-items walk in the
- * same order; null = no detail sheet for that row). The estimator's set
- * print area wins over the used range. Every non-template custom item must
- * expose an exact fixed final quantity; export fails rather than silently
- * freezing a calculated quantity or guessing a cell.
- */
+/** Prepare the document details that accompany a component’s native measurements. */
 import { buildComponentRenderData, directComponentItems, type ComponentRenderData } from '../typist-output/componentTypst'
 import {
   buildComponentDetailedSheet,
@@ -18,12 +9,8 @@ import {
   type DetailedItemHeader,
   type PreparedDetailInput
 } from './componentExcel'
-import { columnLabel, toRangeLike, type SheetSnapshotInput, type UnivCell, type UnivStyle } from './detailGrid'
-import { resolveColWidthPx, resolveRowHeightPx } from './univerResolve'
 import { measureMediaImages } from './pageExcel'
 import { sortScheduleItems } from '../itemOrder'
-import { createUniverWorkbookData, usedCellRange } from '../univerSpreadsheet'
-import { extractItemMedia } from '../typist-output/itemTypst'
 import { extractDocumentMedia, parseDocumentToTypstData } from '../typist-output/documentTypst'
 import { resolveItemDescriptionRuns } from '../typist-output/itemTypst'
 import { resolveDocumentFinal } from '../documentFinal'
@@ -60,131 +47,35 @@ export async function prepareComponentExcelParts(
       paperSize: itemNode.print?.pageSize ?? settings.pageSize,
       marginsMm: itemNode.print?.margins ?? settings.margins
     }
-    if (itemNode.templateGenerated) {
+    if (itemNode.templateGenerated || itemNode.itemEditorType !== 'document') {
       detailInputs.push({ kind: null, sheetNameHint: hint })
       continue
     }
-    const isDoc = itemNode.itemEditorType === 'document' || itemNode.kind === 'page'
-    if (isDoc) {
-      const final = resolveDocumentFinal(itemNode)
-      if (final.value === null) {
-        throw new Error(`Component Excel: item '${hint}' has no fixed final quantity. Use Fix Final Quantity in the document.`)
-      }
-      if (final.needsRefix) {
-        throw new Error(`Component Excel: item '${hint}' final quantity moved or is no longer numeric-only. Use Fix Final Quantity again.`)
-      }
-      const doc = parseDocumentToTypstData(itemNode.documentData, itemNode.documentPrintArea, itemNode.documentFinal)
-      const media = extractDocumentMedia(itemNode)
-      detailInputs.push({
-        kind: 'document',
-        doc,
-        images: await measureMediaImages(media.images, media.shadowFiles),
-        documentFinal: {
-          startIndex: itemNode.documentFinal?.startIndex ?? 0,
-          endIndex: itemNode.documentFinal?.endIndex ?? 0,
-          value: final.value,
-          text: final.currentText ?? itemNode.documentFinal?.capturedText ?? ''
-        },
-        landscape,
-        pageSetup,
-        sheetNameHint: hint
-      })
-      continue
+    const final = resolveDocumentFinal(itemNode)
+    if (final.value === null) {
+      throw new Error(`Component Excel: item '${hint}' has no fixed final quantity. Use Fix Final Quantity in the document.`)
     }
-    const snapshot = createUniverWorkbookData(itemNode) as {
-      sheetOrder?: string[]
-      sheets?: Record<string, {
-        cellData?: Record<string, Record<string, UnivCell>>
-        mergeData?: Array<{ startRow: number; startColumn: number; endRow: number; endColumn: number }>
-        rowData?: Record<string, { h?: number; ia?: number; ah?: number; hd?: number; s?: UnivStyle | string | null }>
-        columnData?: Record<string, { w?: number; hd?: number; s?: UnivStyle | string | null }>
-        defaultColumnWidth?: number
-        defaultRowHeight?: number
-        defaultStyle?: UnivStyle | string | null
-      }>
-      styles?: Record<string, UnivStyle>
-    defaultStyle?: UnivStyle | string | null
+    if (final.needsRefix) {
+      throw new Error(`Component Excel: item '${hint}' final quantity moved or is no longer numeric-only. Use Fix Final Quantity again.`)
     }
-    const sheets = snapshot.sheets ?? {}
-    const firstSheet = sheets[snapshot.sheetOrder?.[0] ?? ''] ?? Object.values(sheets)[0]
-    // A shared workbook has one global print area for its own exported tab.
-    // Component quantities still use each item's local final cell, even when
-    // that cell falls outside the shared page's print area.
-    const range = (itemNode.sharedSheetId ? null : toRangeLike(itemNode.print?.range)) ?? usedCellRange(
-      snapshot as Parameters<typeof usedCellRange>[0],
-      itemNode.finalCell ?? null
-    )
-    if (!firstSheet || !range) {
-      throw new Error(`Component Excel: item '${hint}' has no printable spreadsheet detail.`)
-    }
-    const media = extractItemMedia(itemNode, range)
-    const defW = firstSheet.defaultColumnWidth && firstSheet.defaultColumnWidth > 0 ? firstSheet.defaultColumnWidth : 88
-    const defH = firstSheet.defaultRowHeight && firstSheet.defaultRowHeight > 0 ? firstSheet.defaultRowHeight : 24
-    // Anchor geometry uses the same resolved heights/widths as the grid
-    // (ia/ah-aware via the shared resolver), never h-or-default alone.
-    const colWidthsPx: number[] = []
-    for (let c = range.startColumn; c <= range.endColumn; c++) {
-      const datum = firstSheet.columnData?.[String(c)]
-      colWidthsPx.push(datum?.hd === 1 ? 0 : resolveColWidthPx(datum, defW))
-    }
-    const rowHeightsPx: number[] = []
-    for (let r = range.startRow; r <= range.endRow; r++) {
-      const datum = firstSheet.rowData?.[String(r)]
-      rowHeightsPx.push(datum?.hd === 1 ? 0 : resolveRowHeightPx(datum, defH))
-    }
-    const fc = itemNode.finalCell
-    if (!fc) {
-      throw new Error(`Component Excel: item '${hint}' has no fixed final quantity. Use Fix Final № in the spreadsheet.`)
-    }
-    const fcInRange = Boolean(
-      fc.row >= range.startRow && fc.row <= range.endRow
-        && fc.column >= range.startColumn && fc.column <= range.endColumn
-    )
-    if (!fcInRange) {
-      throw new Error(
-        `Component Excel: item '${hint}' fixed final cell ${columnLabel(fc.column)}${fc.row + 1} is outside its print area.`
-      )
-    }
-    const qtyRef = { r: fc.row - range.startRow, c: fc.column - range.startColumn }
-    const sheetInput: SheetSnapshotInput = {
-      cellData: firstSheet.cellData,
-      mergeData: firstSheet.mergeData,
-      styles: snapshot.styles,
-      rowData: firstSheet.rowData,
-      columnData: firstSheet.columnData,
-      defaultColW: defW,
-      defaultRowH: defH,
-      // Worksheet default wins; the workbook default applies when the sheet
-      // carries none (both exist in the installed typedefs).
-      defaultStyle: firstSheet.defaultStyle ?? snapshot.defaultStyle ?? null
-    }
+    const doc = parseDocumentToTypstData(itemNode.documentData, itemNode.documentPrintArea, itemNode.documentFinal)
+    const media = extractDocumentMedia(itemNode)
     detailInputs.push({
-      kind: 'sheet',
-      sheet: sheetInput,
-      range,
+      kind: 'document',
+      doc,
       images: await measureMediaImages(media.images, media.shadowFiles),
-      colWidthsPx,
-      rowHeightsPx,
-      qtyRef,
+      documentFinal: {
+        startIndex: itemNode.documentFinal?.startIndex ?? 0,
+        endIndex: itemNode.documentFinal?.endIndex ?? 0,
+        value: final.value,
+        text: final.currentText ?? itemNode.documentFinal?.capturedText ?? ''
+      },
       landscape,
       pageSetup,
       sheetNameHint: hint
     })
   }
   const details = buildComponentDetailSheets(detailInputs)
-  details.forEach((detail, i) => {
-    const node = directNodes[i]
-    if (!detail || node?.templateGenerated || node?.itemEditorType === 'document' || node?.kind === 'page') return
-    const fc = node.finalCell
-    if (!fc) return
-    const addr = `${columnLabel(fc.column)}${fc.row + 1}`
-    const rejected = detail.formulaVerdicts.find((verdict) => verdict.addr === addr && !verdict.ok)
-    if (rejected) {
-      throw new Error(
-        `Component Excel: item '${node.itemCode || nodeDisplayName(node)}' final quantity formula at ${addr} cannot be exported: ${rejected.reason}.`
-      )
-    }
-  })
   // Single Detailed sheet in Typst item order (null = no printable detail
   // anywhere, keeps the legacy sheets). Header facts prefer the node, then
   // fall back to the Abstract's own direct rows — recipe items often carry

@@ -197,9 +197,8 @@ const componentTypst = loadTsModule(
   path.join(root, 'src/renderer/src/lib/typist-output/componentTypst.ts'),
   {
     './component.typ?raw': { __esModule: true, default: '// component template' },
-    './univerComponent.typ?raw': { __esModule: true, default: '// prelude' },
+    './componentPrint.typ?raw': { __esModule: true, default: '// prelude' },
     '../../templates/slrb/addon': { slrbAddon: {} },
-    './univerDisplayText': { attachEeDisplayText: (snapshot) => snapshot },
     './itemTypst': {
       EE_ITEM_TABLE_PRELUDE: '// items',
       columnScaleFor: () => 1,
@@ -211,7 +210,6 @@ const componentTypst = loadTsModule(
       extractDocumentMedia: () => ({ images: [], gallery: [] }),
       parseDocumentToTypstData: () => ({})
     },
-    '../univerSpreadsheet': { createUniverWorkbookData: () => ({}), usedCellRange: () => null },
     '../../components/nodeVisual': nodeVisualMock,
     '../tree': { findNode: (node, id) => (node.id === id ? node : null) },
     '../finalNumber': {

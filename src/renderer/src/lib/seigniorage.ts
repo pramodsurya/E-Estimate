@@ -589,17 +589,17 @@ function quantityTermFor(
   itemNodeId: string,
   itemQuantity: number | null,
   applicableQuantity: number | null,
-  mode: string | null | undefined
+  mode: string | null | undefined,
+  policyFactor?: number | null
 ): SeigniorageQuantityTerm[] {
   if (applicableQuantity == null || !Number.isFinite(applicableQuantity)) return []
-  if (mode === 'DIRECT_RECIPE_QTY' || itemQuantity == null || itemQuantity === 0) {
+  const factor = mode === 'DIRECT_RECIPE_QTY' || itemQuantity == null
+    ? null
+    : policyFactor ?? (itemQuantity === 0 ? null : applicableQuantity / itemQuantity)
+  if (factor == null) {
     return [{ itemNodeId, quantity: applicableQuantity, staticQuantity: applicableQuantity }]
   }
-  return [{
-    itemNodeId,
-    quantity: applicableQuantity,
-    factor: applicableQuantity / itemQuantity
-  }]
+  return [{ itemNodeId, quantity: applicableQuantity, factor }]
 }
 
 function rowCombinationKey(row: SeigniorageItemRow): string {
@@ -864,7 +864,7 @@ export function computeSeigniorageTable(
           permit: permitForRow(policy.seig_code ?? null, seigniorage),
           permitPercent: permitPercentFor(policy.seig_code ?? null),
           isManual: false,
-          quantityTerms: quantityTermFor(item.id, qty, seigQty, policy.mode)
+          quantityTerms: quantityTermFor(item.id, qty, seigQty, policy.mode, computeApplicableQty(1, policy))
         })
       }
       continue
@@ -976,7 +976,7 @@ export function computeSeigniorageTable(
       permit: permitForRow(charge?.seig_code ?? null, seigniorage),
       permitPercent: permitPercentFor(charge?.seig_code ?? null),
       isManual: false,
-      quantityTerms: quantityTermFor(item.id, qty, qty, null)
+      quantityTerms: quantityTermFor(item.id, qty, qty, null, 1)
     })
   }
 

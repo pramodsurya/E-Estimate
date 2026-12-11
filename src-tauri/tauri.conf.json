@@ -42,7 +42,8 @@
                                 "icons/icon.ico"
                             ],
                    "resources":  {
-                                     "../vendor/bund-analysis/":  "analysis-engine/"
+                                     "../vendor/bund-analysis/":  "analysis-engine/",
+                                     "../vendor/gridcraft/":  "gridcraft/"
                                  },
                    "windows":  {
                                    "nsis":  {

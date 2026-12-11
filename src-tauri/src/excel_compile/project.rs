@@ -23,6 +23,9 @@ pub fn generate_excel_project_workbook(
     let cover = req.cover.as_ref().ok_or_else(|| {
         XlsxError::CustomError("project workbook requires the existing Cover payload".to_string())
     })?;
+    let lead_ws = workbook.add_worksheet();
+    let lead_rate_refs = write_excel_lead_sheet(lead_ws, lead, "Lead Statement")?;
+    let data_rate_refs = write_excel_data_sheets(&mut workbook, req, &lead_rate_refs, true)?;
     let seig_ws = workbook.add_worksheet();
     let seig_refs = write_excel_seigniorage_sheet(
         seig_ws,
@@ -30,10 +33,6 @@ pub fn generate_excel_project_workbook(
         "Seigniorage Statement",
         &payload.seigniorage_links,
     )?;
-    let lead_ws = workbook.add_worksheet();
-    let lead_rate_refs =
-        write_excel_lead_sheet(lead_ws, lead, "Lead Statement", &seig_refs.lead_weights)?;
-    let data_rate_refs = write_excel_data_sheets(&mut workbook, req, &lead_rate_refs, true)?;
     let reusable_sheet_count = workbook.worksheets().len();
     let img_dir = excel_cache_dir().map_err(XlsxError::CustomError)?;
     if payload.cover_cost_ref.trim().is_empty() {

@@ -1,5 +1,5 @@
 /**
- * Chrome/Vite session: open and save `.eestimate` JSON with the file picker.
+ * Chrome/Vite session: open desktop or JSON projects and save portable JSON with the file picker.
  * Paths are `browser:<filename>` — Chrome cannot reopen a real disk path later.
  */
 
@@ -67,12 +67,16 @@ function writeRecent(path: string): RecentEntry[] {
 }
 
 async function parseProjectFile(file: File): Promise<Record<string, unknown>> {
-  const text = await file.text()
   let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    throw new Error('That file is not valid JSON.')
+  if (await file.slice(0, 16).text() === 'SQLite format 3\0') {
+    const { readDesktopProject } = await import('./gridcraft/browserProject')
+    parsed = await readDesktopProject(file)
+  } else {
+    try {
+      parsed = JSON.parse(await file.text())
+    } catch {
+      throw new Error('That file is not valid JSON.')
+    }
   }
   if (!isProjectShape(parsed)) {
     throw new Error('That file is not an E-Estimate project.')

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
 /**
@@ -14,11 +14,18 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 const RETAINED_PAGES = 12
 /** Render this far outside the viewport so scrolling lands on a drawn page. */
 const PRERENDER_MARGIN = '150% 0px'
+const CSS_PIXELS_PER_POINT = 96 / 72
+const MAX_PAGE_PIXELS = 16 * 1024 * 1024
 
 interface PageShape {
   /** Page box in CSS pixels, for the placeholder and the final image alike. */
   displayWidth: number
   aspectRatio: string
+}
+
+interface PageImage {
+  url: string
+  requestedScale: number
 }
 
 /**
@@ -90,14 +97,22 @@ function PreviewPage({
  * scrollbar never jumps as images arrive. Pixels are produced one page at a
  * time for what is on screen, and dropped again once a page is far behind.
  */
-export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: number }): JSX.Element {
+export default function PdfPageStack({ src, zoom = 100, renderAtZoom = false }: {
+  src: string
+  zoom?: number
+  renderAtZoom?: boolean
+}): JSX.Element {
   const [shapes, setShapes] = useState<PageShape[]>([])
-  const [images, setImages] = useState<ReadonlyMap<number, string>>(new Map())
+  const [images, setImages] = useState<ReadonlyMap<number, PageImage>>(new Map())
   const [error, setError] = useState<string | null>(null)
+  const deviceScale = globalThis.devicePixelRatio ?? 1
+  const normalScale = Math.min(3.5, Math.max(2.5, deviceScale * 1.6))
+  const renderScale = renderAtZoom ? Math.max(normalScale, CSS_PIXELS_PER_POINT * zoom / 100 * deviceScale) : normalScale
 
   const containerRef = useRef<HTMLDivElement>(null)
   const documentRef = useRef<PDFDocumentProxy | null>(null)
-  const imagesRef = useRef(new Map<number, string>())
+  const imagesRef = useRef(new Map<number, PageImage>())
+  const scaleRef = useRef(renderScale)
   const visibleRef = useRef(new Set<number>())
   const queueRef = useRef<number[]>([])
   const drawingRef = useRef(false)
@@ -109,7 +124,7 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
   const generationRef = useRef(0)
 
   /** Drop the rendered page furthest from anything on screen. */
-  const evictFurthest = ((): void => {
+  const evictFurthest = useCallback((): void => {
     const held = imagesRef.current
     if (held.size <= RETAINED_PAGES) return
     const visible = [...visibleRef.current]
@@ -127,11 +142,11 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
     }
     // Everything held is on screen. Keeping it is the point of the cap.
     if (victim === null) return
-    URL.revokeObjectURL(held.get(victim) as string)
+    URL.revokeObjectURL(held.get(victim)!.url)
     held.delete(victim)
-  })
+  }, [])
 
-  const drainQueue = (async (): Promise<void> => {
+  const drainQueue = useCallback(async (): Promise<void> => {
     if (drawingRef.current) return
     drawingRef.current = true
     const generation = generationRef.current
@@ -142,12 +157,17 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
       while (current() && queueRef.current.length > 0) {
         const index = queueRef.current.shift() as number
         const pdf = documentRef.current
-        if (!pdf || imagesRef.current.has(index)) continue
+        const existing = imagesRef.current.get(index)
+        const requestedScale = scaleRef.current
+        if (!pdf || (existing && existing.requestedScale >= requestedScale)) continue
 
         const page = await pdf.getPage(index + 1)
         if (!current()) return
-        const scale = Math.min(3.5, Math.max(2.5, window.devicePixelRatio * 1.6))
-        const viewport = page.getViewport({ scale })
+        let viewport = page.getViewport({ scale: requestedScale })
+        const pixels = viewport.width * viewport.height
+        if (renderAtZoom && pixels > MAX_PAGE_PIXELS) {
+          viewport = page.getViewport({ scale: requestedScale * Math.sqrt(MAX_PAGE_PIXELS / pixels) })
+        }
         const canvas = document.createElement('canvas')
         canvas.width = Math.ceil(viewport.width)
         canvas.height = Math.ceil(viewport.height)
@@ -167,7 +187,8 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
         page.cleanup()
         if (!current()) return
 
-        imagesRef.current.set(index, URL.createObjectURL(blob))
+        if (existing) URL.revokeObjectURL(existing.url)
+        imagesRef.current.set(index, { url: URL.createObjectURL(blob), requestedScale })
         evictFurthest()
         setImages(new Map(imagesRef.current))
       }
@@ -176,20 +197,27 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
     } finally {
       drawingRef.current = false
     }
-  })
+  }, [evictFurthest, renderAtZoom])
 
-  const request = ((index: number): void => {
-      if (imagesRef.current.has(index) || queueRef.current.includes(index)) return
+  const request = useCallback((index: number): void => {
+    const existing = imagesRef.current.get(index)
+    if ((existing && existing.requestedScale >= scaleRef.current) || queueRef.current.includes(index)) return
       queueRef.current.push(index)
       void drainQueue()
-    })
+  }, [drainQueue])
+
+  useEffect(() => {
+    if (scaleRef.current === renderScale) return
+    scaleRef.current = renderScale
+    for (const index of visibleRef.current) request(index)
+  }, [renderScale, request])
 
   /**
    * Hand a page its place in the viewport watch. Created on first use rather
    * than in an effect, because a page's own effect runs before its parent's —
    * and by then the container ref is already attached, which is what this needs.
    */
-  const observe = ((element: HTMLElement): (() => void) => {
+  const observe = useCallback((element: HTMLElement): (() => void) => {
       if (!observerRef.current) {
         observerRef.current = new IntersectionObserver(
           (entries) => {
@@ -213,7 +241,7 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
         observer.unobserve(element)
         visibleRef.current.delete(Number(element.dataset.pageIndex))
       }
-    })
+  }, [request])
 
   const [prevSrc, setPrevSrc] = useState(src)
   if (src !== prevSrc) {
@@ -254,7 +282,7 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
         measured.push({
           // PDF points are 72 dpi and CSS is 96; keeping this conversion fixed
           // makes different paper sizes and orientations visibly relative.
-          displayWidth: viewport.width * (96 / 72),
+          displayWidth: viewport.width * CSS_PIXELS_PER_POINT,
           aspectRatio: `${viewport.width} / ${viewport.height}`
         })
         page.cleanup()
@@ -274,7 +302,7 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
       generationRef.current += 1
       queueRef.current = []
       visible.clear()
-      held.forEach((url) => URL.revokeObjectURL(url))
+      held.forEach((image) => URL.revokeObjectURL(image.url))
       held.clear()
       observerRef.current?.disconnect()
       observerRef.current = null
@@ -296,7 +324,7 @@ export default function PdfPageStack({ src, zoom = 100 }: { src: string; zoom?: 
           key={index}
           index={index}
           shape={shape}
-          url={images.get(index)}
+          url={images.get(index)?.url}
           zoom={zoom}
           observe={observe}
         />

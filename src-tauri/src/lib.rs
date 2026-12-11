@@ -8,6 +8,7 @@ mod canal_engine_embankment_excel;
 mod canal_engine_excel;
 pub mod excel_compile;
 mod export;
+mod gridcraft;
 mod image;
 mod project;
 mod rate_analysis;
@@ -15,10 +16,12 @@ mod recent;
 mod typst_compile;
 mod update;
 mod window_cmds;
+mod workbook_store;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(workbook_store::WorkbookStore::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -74,6 +77,9 @@ pub fn run() {
             rate_analysis::rate_analysis_batch_calculate,
             typst_compile::typst_compile,
             excel_compile::excel_compile,
+            gridcraft::gridcraft_run,
+            workbook_store::gridcraft_store_workbook,
+            workbook_store::gridcraft_read_workbook,
             image::image_embed_remote,
             export::export_pdf,
             export::export_workbook,

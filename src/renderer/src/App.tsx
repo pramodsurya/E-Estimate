@@ -62,7 +62,7 @@ function ProjectAutosaveController(): null {
     const handle = window.setTimeout(() => {
       void useStore
         .getState()
-        .saveProject()
+        .saveProject({ background: true })
         .catch(() => undefined);
     }, 1200);
     return () => window.clearTimeout(handle);

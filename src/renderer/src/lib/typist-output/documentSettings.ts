@@ -104,7 +104,7 @@ export function resolveProjectDocumentSettings(
   })
 }
 
-const FONT_STACKS: Record<DocumentFontFamily, string> = {
+export const FONT_STACKS: Record<DocumentFontFamily, string> = {
   times: '("Times New Roman", "Liberation Serif", "Noto Serif")',
   sans: '("Calibri", "Arial", "Liberation Sans", "Helvetica")',
   arial: '("Arial", "Liberation Sans", "Helvetica")',

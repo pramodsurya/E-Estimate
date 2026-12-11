@@ -19,9 +19,7 @@
  *   `getRowHeight` lacks the positive guard, but the render accumulation
  *   (the painted geometry) has it, and that is what exports mirror.
  *
- * Both the native Excel path (detailGrid/pageExcel/componentDetailPrep) and
- * the Typst renderer (univerSheet.typ re-implements the same two rules; see
- * its header notes) must stay consistent with this file.
+ * Used when opening saved Univer measurements in GridCraft.
  */
 
 /** Row datum subset used for geometry + style composition. */

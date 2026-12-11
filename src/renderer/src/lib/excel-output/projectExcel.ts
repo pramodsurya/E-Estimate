@@ -77,7 +77,6 @@ export interface ProjectFormulaLink extends ProjectCellRef {
 
 export interface ProjectSeigniorageTermLink {
   formula: string
-  leadVariantId?: string
 }
 
 export interface ProjectSeigniorageLink {
@@ -152,7 +151,6 @@ export interface ProjectSeigInput {
     itemKey?: string
     factor?: number
     staticQty?: number
-    leadVariantId?: string
   }>
   /** Legacy fixture/import compatibility; new project wiring always emits terms. */
   itemKey?: string
@@ -351,12 +349,13 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
 
   // ---- Detailed/template sheets first: their qty cells are quantity sources. ----
   const detQty = new Map<string, ProjectCellRef>()
-  const detByComp = new Map<string, string>()
+  const detByComp = new Map<string, string[]>()
   const usedDetailNames = new Set<string>()
   for (const comp of input.components) {
     for (const templateSheet of comp.templateSheets ?? []) sheets.push(templateSheet)
     sheets.push(...(comp.pages ?? []))
     if (comp.detailPrintSettings) {
+      const detailNames: string[] = []
       comp.details.forEach((detail, slot) => {
         if (!detail) return
         const base = sanitizeSheetName(`${comp.name}_${slot + 1}_${detail.name}`)
@@ -375,8 +374,9 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
         if (detail.qtyRef) {
           detQty.set(comp.itemKeys[slot]!, { sheet: name, r: detail.qtyRef.r, c: detail.qtyRef.c })
         }
-        detByComp.set(comp.name, name)
+        detailNames.push(name)
       })
+      detByComp.set(comp.name, detailNames)
       continue
     }
     const det = buildComponentDetailedSheet(comp.name, comp.headers, comp.details)
@@ -384,7 +384,7 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
     det.qtyRefs.forEach((ref, slot) => {
       if (ref) detQty.set(comp.itemKeys[slot], { sheet: det.name, r: ref.r, c: ref.c })
     })
-    detByComp.set(comp.name, det.name)
+    detByComp.set(comp.name, [det.name])
     sheets.push({ name: det.name, grid: det.grid, landscape: det.landscape, printSettings: comp.printSettings })
   }
 
@@ -470,7 +470,7 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
     const abstractGrid = toGrid(sheet)
     // The PDF signs the component after its details. Put the Excel sign-off
     // on that final component sheet, before any separate Page-node tabs.
-    const finalComponentSheetName = detByComp.get(comp.name) ?? comp.templateSheets?.at(-1)?.name
+    const finalComponentSheetName = detByComp.get(comp.name)?.at(-1) ?? comp.templateSheets?.at(-1)?.name
     const finalComponentSheet = sheets.find((candidate) => candidate.name === finalComponentSheetName)
     appendSignatureRows(finalComponentSheet?.grid ?? abstractGrid, comp.signatures ?? [])
     sheets.push({ name: sheet.name, grid: abstractGrid, landscape: true, printSettings: comp.printSettings })
@@ -491,13 +491,10 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
         if (!ref) throw new Error(`Project Excel: Seigniorage '${row.key}' references unknown item '${term.itemKey}'.`)
         const address = projectCellRef(ref)
         workRefs.add(address)
-        return {
-          formula: `=${address}*${term.factor ?? 1}`,
-          leadVariantId: term.leadVariantId
-        }
+        return { formula: `=${address}*${term.factor ?? 1}` }
       }
       if (typeof term.staticQty === 'number') {
-        return { formula: `=${term.staticQty}`, leadVariantId: term.leadVariantId }
+        return { formula: `=${term.staticQty}` }
       }
       throw new Error(`Project Excel: Seigniorage '${row.key}' contains an unresolved quantity term.`)
     })
@@ -646,7 +643,7 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
   }
 
   // Project-owned tab order. Rust prepends the shared Front Page and appends
-  // the shared Lead/Seigniorage/DATA template sheets.
+  // the shared Lead, DATA and Seigniorage template sheets.
   const byName = new Map(sheets.map((s) => [s.name, s]))
   const orderedNames = [
     ...(input.rootPages ?? []).map((page) => page.name),
@@ -654,8 +651,7 @@ export function buildProjectDashboardPayload(input: ProjectDashboardInput): Proj
     ...input.components.flatMap((comp) => {
       const branch = [plan.absSheet.get(comp.name) as string]
       branch.push(...(comp.templateSheets ?? []).map((sheet) => sheet.name))
-      const det = detByComp.get(comp.name)
-      if (det) branch.push(det)
+      branch.push(...(detByComp.get(comp.name) ?? []))
       branch.push(...(comp.pages ?? []).map((page) => page.name))
       return branch
     }),

@@ -122,6 +122,8 @@ function hasExternalDocumentDrawingSource(snapshot: IDocumentData): boolean {
 export interface UniverDocumentHandle {
   /** Insert or replace one drawing through Univer's registered drawing commands. */
   applyDrawingSnapshot(documentData: IDocumentData, drawingId: string): Promise<boolean>
+  /** Publish the current editor snapshot before exporting it. */
+  flush(): void | Promise<void>
 }
 
 interface UniverDocumentProps {
@@ -155,6 +157,7 @@ const UniverDocument = function UniverDocument({
   const applyDrawingRef = useRef<UniverDocumentHandle['applyDrawingSnapshot']>(
     async () => false
   )
+  const flushRef = useRef<UniverDocumentHandle['flush']>(() => undefined)
   const setNodeDocumentData = useStore((state) => state.setNodeDocumentData)
   const setNodeDocumentFinal = useStore((state) => state.setNodeDocumentFinal)
   const setNodeDocumentPrintArea = useStore((state) => state.setNodeDocumentPrintArea)
@@ -188,7 +191,8 @@ const UniverDocument = function UniverDocument({
     ref,
     () => ({
       applyDrawingSnapshot: (documentData, drawingId) =>
-        applyDrawingRef.current(documentData, drawingId)
+        applyDrawingRef.current(documentData, drawingId),
+      flush: () => flushRef.current()
     }),
     []
   )
@@ -242,12 +246,13 @@ const UniverDocument = function UniverDocument({
     let documentApi: DocumentDataModel | null = null
 
     let persistRevision = 0
-    const flush = (protectExternalUpdate = false): void => {
+    let pendingPersist: Promise<void> | undefined
+    const flush = (protectExternalUpdate = false): void | Promise<void> => {
       if (preview) return
       const snapshot = documentApi?.getSnapshot()
       if (!snapshot) return
       const serialized = JSON.stringify(snapshot)
-      if (serialized === lastSerialized) return
+      if (serialized === lastSerialized) return pendingPersist
       if (protectExternalUpdate) {
         const currentProject = useStore.getState().project
         const currentDocumentData = currentProject
@@ -266,11 +271,12 @@ const UniverDocument = function UniverDocument({
       lastSerialized = serialized
       if (!hasExternalDocumentDrawingSource(snapshot)) {
         persistRevision += 1
+        pendingPersist = undefined
         setNodeDocumentData(node.id, snapshot, documentPlainText(snapshot))
         return
       }
       const revision = ++persistRevision
-      void embedDocumentDrawingSources(snapshot).then((portableSnapshot) => {
+      pendingPersist = embedDocumentDrawingSources(snapshot).then((portableSnapshot) => {
         if (revision !== persistRevision) return
         setNodeDocumentData(
           node.id,
@@ -278,6 +284,7 @@ const UniverDocument = function UniverDocument({
           documentPlainText(portableSnapshot)
         )
       })
+      return pendingPersist
     }
 
     const disposeUniver = (instance: Univer | null): void => {
@@ -360,6 +367,7 @@ const UniverDocument = function UniverDocument({
         if (!documentApi) throw new Error('Univer Docs returned no document instance.')
         const commandService = univer.__getInjector().get(ICommandService)
         univerRef.current = univer
+        flushRef.current = () => flush()
         applyDrawingRef.current = async (documentData, drawingId) => {
           const activeUniver = univerRef.current
           if (disposed || !activeUniver || !documentApi) return false
@@ -584,6 +592,7 @@ const UniverDocument = function UniverDocument({
       univer = null
       documentApi = null
       applyDrawingRef.current = async () => false
+      flushRef.current = () => undefined
       univerRef.current = null
       disposeUniver(instance)
     }

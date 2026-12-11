@@ -96,6 +96,11 @@ export function createTauriApi(): EestimateApi {
     excel: {
       compile: (payload) => invoke('excel_compile', { payload })
     },
+    gridcraft: {
+      readWorkbook: (key) => invoke<ArrayBuffer>('gridcraft_read_workbook', { key }),
+      storeWorkbook: (bytes) => invoke<string>('gridcraft_store_workbook', bytes),
+      run: (request) => invoke('gridcraft_run', { request })
+    },
     image: {
       embedRemote: (url) => invoke('image_embed_remote', { payload: { url } })
     },

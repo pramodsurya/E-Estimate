@@ -35,6 +35,33 @@ export function findNode(root: ProjectNode, id: string): ProjectNode | null {
   return null
 }
 
+interface ProjectTreeIndex {
+  byId: Map<string, ProjectNode>
+  shared: Map<string, ProjectNode[]>
+}
+
+// Renderer project trees are immutable. Keep one index and let closing a project release it.
+let currentTree = new WeakMap<ProjectNode, ProjectTreeIndex>()
+export function projectTreeIndex(root: ProjectNode): ProjectTreeIndex {
+  const cached = currentTree.get(root)
+  if (cached) return cached
+  const byId = new Map<string, ProjectNode>()
+  const shared = new Map<string, ProjectNode[]>()
+  function visit(node: ProjectNode): void {
+    byId.set(node.id, node)
+    if (node.kind === 'item' && node.sharedSheetId) {
+      const members = shared.get(node.sharedSheetId)
+      if (members) members.push(node)
+      else shared.set(node.sharedSheetId, [node])
+    }
+    node.children.forEach(visit)
+  }
+  visit(root)
+  const index = { byId, shared }
+  currentTree = new WeakMap([[root, index]])
+  return index
+}
+
 export function findParent(root: ProjectNode, id: string): ProjectNode | null {
   for (const c of root.children) {
     if (c.id === id) return root
@@ -67,6 +94,20 @@ export function patchNode(root: ProjectNode, id: string, patch: Partial<ProjectN
 }
 
 /** Immutable add of a child under parentId. */
+/** Apply grouped edits in a single traversal and retain unchanged branches. */
+export function patchNodes(root: ProjectNode, patches: ReadonlyMap<string, Partial<ProjectNode>>): ProjectNode {
+  const patch = patches.get(root.id)
+  let children = root.children
+  for (let index = 0; index < root.children.length; index++) {
+    const next = patchNodes(root.children[index], patches)
+    if (next !== root.children[index]) {
+      if (children === root.children) children = children.slice()
+      children[index] = next
+    }
+  }
+  return patch || children !== root.children ? { ...root, ...patch, children } : root
+}
+
 export function addChild(root: ProjectNode, parentId: string, child: ProjectNode): ProjectNode {
   return addChildren(root, parentId, [child])
 }

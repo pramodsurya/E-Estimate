@@ -339,7 +339,6 @@ async function main() {
   console.log('\nPASS: excel-mapping fixtures verified against detailGrid.ts')
   console.log('Proof routing (this run = node logic proof):')
   console.log('  node scripts/test-excel-mapping.cjs            # this test: mapping logic')
-  console.log('  node scripts/test-excel-mapping-pdf.cjs        # B1 vertical-text PDF/SVG compile (skips without typst)')
   console.log('  Rust .xlsx round-trip: reopen + verify          # sibling Rust proof owns the exact cargo invocation')
 }
 

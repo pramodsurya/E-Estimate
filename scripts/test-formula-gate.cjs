@@ -146,21 +146,6 @@ async function runTests() {
   const onlyCell = only.cells.find((c) => c.c === 0 && c.r === 0)
   assert.equal(onlyCell.formula, '=B1*2')
 
-  // Threading: buildComponentDetailSheets exposes verdicts per detail.
-  const componentExcel = loadTsModule(
-    path.join(root, 'src/renderer/src/lib/excel-output/componentExcel.ts'),
-    {
-      '../typist-output/componentTypst': {},
-      '../typist-output/documentTypst': {}
-    }
-  )
-  const details = componentExcel.buildComponentDetailSheets([
-    { kind: 'sheet', sheet, range: clip, sheetNameHint: 'Earthwork' }
-  ])
-  assert.equal(details.length, 1)
-  assert.equal(details[0].formulaVerdicts.length, 2)
-  assert.equal(details[0].formulaVerdicts[0].ok, true)
-
   console.log('formula teacher tests passed')
 }
 

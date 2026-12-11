@@ -27,15 +27,6 @@ function modules(supabase) {
           projectItemKey: (node) =>
             `SOR:SOR_Recipie:${node.itemCode}:${node.sorCatalogue.selectionKey}`,
         };
-      if (request === "./univerSpreadsheet")
-        return {
-          workbookFromRows: (_node, rows) => ({ rows }),
-          createUniverWorkbookData: (node) => node.spreadsheet ?? ({
-            sheetOrder: ["main"],
-            sheets: { main: { cellData: {} } },
-          }),
-          usedCellRange: () => null,
-        };
       if (request.startsWith("./")) return load(request.slice(2));
       return require(request);
     };
@@ -175,17 +166,6 @@ async function main() {
   assert.equal(recipe.overheadPercent, 0);
   assert.equal(recipe.leadApplicability.materials.Sand, "EARTH");
   assert.equal(recipe.leadApplicability.sor_rule_code, "SOR-LEAD-2026-27-SAND");
-  const blank = estimate.seedSorMeasurement(node);
-  assert.deepEqual(blank.spreadsheet.rows, [], 'SOR measurements start blank');
-  assert.equal(blank.finalCell, undefined, 'Choosing SOR does not fix a quantity');
-  const shared = estimate.seedSharedSorMeasurements([node, { ...node, id: 'second' }]);
-  assert.deepEqual(shared[0].spreadsheet.sheets.main.cellData, {});
-  assert.equal(shared[1].finalCell, undefined);
-  assert.equal(shared[0].spreadsheet, shared[1].spreadsheet);
-  const existing = { sheetOrder: ['main'], sheets: { main: { cellData: { 4: { 2: { v: 125 } } } } } };
-  const extended = estimate.seedSharedSorMeasurements([{ ...node, spreadsheet: existing }, { ...node, id: 'new' }]);
-  assert.deepEqual(extended[1].spreadsheet, existing, 'Existing shared measurements receive no SOR rows');
-  assert.deepEqual(existing.sheets.main.cellData, { 4: { 2: { v: 125 } } });
   assert.equal(presentation.printedItemCode(node), '');
   const publishedNode = { ...node, sorCatalogue: { ...sand, annual: { ...sand.annual, item_code: '96', to_be_printed: { description: 'Published benching specification' } } } };
   assert.equal(presentation.printedItemCode(publishedNode), '96');

@@ -1,6 +1,5 @@
 import { create } from 'zustand'
 import type {
-  ChartDef,
   ComponentTemplateId,
   ConveyanceClass,
   DataVariantSelection,
@@ -31,13 +30,17 @@ import type {
   ProjectChargeSettings,
   DocumentFinalNumber,
   DocumentPrintArea,
-  SpreadsheetDocument,
+  GridCraftDocument,
   CanalData,
   ProjectAreaAllowance
 } from '../types/project'
 import type { MasterItem } from '../lib/masterData'
 import { validateSorInsertion } from '../lib/sorSource'
-import { sorRecipeSnapshots, seedSorMeasurement, seedSharedSorMeasurements } from '../lib/sorEstimate'
+import { sorRecipeSnapshots } from '../lib/sorEstimate'
+import { flushGridCraftEditor, hasPendingGridCraftEdits } from '../lib/gridcraft/editorSession'
+import { gridCraftFinalName, type GridCraftMemberFinal } from '../lib/gridcraft/layout'
+import { usesGridCraftMeasurement } from '../lib/gridcraft/scope'
+import { readFinalValueFromSnapshot } from '../lib/finalNumber'
 import {
   collectProjectItemGroups,
   projectItemKey
@@ -74,6 +77,8 @@ import {
   moveNode,
   newId,
   patchNode,
+  patchNodes,
+  projectTreeIndex,
   removeNode,
   reorderSibling,
   resolveItemParent,
@@ -89,6 +94,7 @@ import {
 import {
   applyBundMasterMetadata,
   defaultBundData,
+  migrateBundData,
   syncBundItems,
   unresolvedBundMaterialCodes,
   type BundMasterMetadata
@@ -102,7 +108,7 @@ import type { DocumentSettings } from '../lib/typist-output/documentSettings'
 import { ensureProjectHasCoverEmblem } from '../lib/typist-output/coverTypst'
 import { LEAD_MAP_IMAGE_PATH } from '../lib/leadMapGeometry'
 import { mergeLeadMapShadowFiles, stripLeadMapShadowFiles } from '../lib/leadMapCapture'
-import { collectSharedMembers, findSharedOwner, findSharedPrintSource } from '../lib/sharedSheet'
+import { collectSharedMembers, findSharedContentSource, findSharedOwner, findSharedPrintSource } from '../lib/sharedSheet'
 
 const SSR_ITEM_TABLE = 'ssr_item'
 
@@ -498,20 +504,6 @@ interface AddItemState {
   presetSharedSheet?: { id: string; name: string; growFromItemId?: string | null } | null
 }
 
-/**
- * Excel-style point mode: an unfinished formula carried across sheets.
- * Only one sheet mounts at a time, so the pending text lives here while
- * the user clicks cells in other items' sheets.
- */
-export interface FormulaLinkState {
-  originItemId: string
-  target: { row: number; column: number }
-  text: string
-  /** Start of the last picked reference; another pick replaces it. */
-  lastPickStart?: number
-  commitRequested: boolean
-}
-
 interface AddPageState {
   open: boolean
   parentId: string | null
@@ -638,7 +630,6 @@ interface StoreState {
   past: EestimateProject[]
   future: EestimateProject[]
   addItem: AddItemState
-  formulaLink: FormulaLinkState | null
   addPage: AddPageState
   addStructure: AddStructureState
   settings: SettingsState
@@ -664,7 +655,7 @@ interface StoreState {
   createProject: (meta: ProjectMeta) => void
   openProjectFromDisk: () => Promise<void>
   openRecent: (path: string) => Promise<void>
-  saveProject: (options?: { requireSaved?: boolean }) => Promise<void>
+  saveProject: (options?: { requireSaved?: boolean; background?: boolean }) => Promise<void>
   saveProjectAs: () => Promise<void>
   closeProject: () => void
 
@@ -770,6 +761,8 @@ interface StoreState {
     opts: { sharedSheetId: string; sharedSheetName: string }
   ) => void
   attachItemToSharedSheet: (itemId: string, sharedSheetId: string, sharedSheetName?: string) => void
+  renameSharedSheet: (sharedSheetId: string, name: string) => void
+  mergeMeasurementItems: (itemIds: string[]) => Promise<void>
   detachItemFromSharedSheet: (itemId: string) => void
   createProjectData: (input: ProjectDataDefinitionInput) => ProjectDataDefinition | null
   refreshProjectDataRates: (force?: boolean) => Promise<void>
@@ -779,12 +772,8 @@ interface StoreState {
   updateNodeSettings: (id: string, settings: NodeSettings) => void
   setItemEditorType: (id: string, editorType: ItemEditorType) => void
   setNodeDocument: (id: string, text: string) => void
-  setNodeSpreadsheet: (id: string, spreadsheet: SpreadsheetDocument) => void
+  setGridCraftWorkbook: (id: string, workbook: GridCraftDocument, finalCell?: ProjectNode['finalCell'] | null, otherFinals?: Record<string, GridCraftMemberFinal>) => void
   setNodePrint: (id: string, print: PrintConfig) => void
-  addNodeChart: (id: string, chart: ChartDef) => void
-  updateNodeChart: (id: string, chartId: string, patch: Partial<ChartDef>) => void
-  removeNodeChart: (id: string, chartId: string) => void
-  setNodeFinalCell: (id: string, cell: { row: number; column: number } | null) => void
   setNodeRate: (id: string, rate: number | null) => void
   updateMeta: (patch: Partial<ProjectMeta>) => void
   setDashboardSnapshot: (sourceProject: EestimateProject, snapshot: DashboardDataSnapshot) => boolean
@@ -847,11 +836,6 @@ interface StoreState {
   // modals
   openAddItem: (parentId: string, presetSharedSheet?: { id: string; name: string; growFromItemId?: string | null } | null) => void
   closeAddItem: () => void
-  startFormulaLink: (link: { originItemId: string; target: { row: number; column: number }; text: string; lastPickStart?: number }) => void
-  appendFormulaLinkText: (extra: string) => void
-  cancelFormulaLink: () => void
-  requestFormulaLinkCommit: () => void
-  clearFormulaLink: () => void
   openAddPage: (parentId: string) => void
   closeAddPage: () => void
   closeAddStructure: () => void
@@ -936,9 +920,25 @@ function upsertNotificationRow(
 
 let projectSaveChain: Promise<void> = Promise.resolve()
 
+function afterGridCraftSave(action: () => void): void {
+  if (hasPendingGridCraftEdits()) {
+    // The editor displays save errors and remains mounted so the user can retry.
+    void flushGridCraftEditor().then(action, () => undefined)
+  } else {
+    action()
+  }
+}
+
 export const useStore = create<StoreState>((set, get) => {
   /** What produced the newest history entry, and when. */
   let historyRun: HistoryRun | null = null
+  let selectionRequest = 0
+
+  async function saveActiveMeasurement(): Promise<void> {
+    await flushGridCraftEditor()
+    const { dirty, filePath } = get()
+    if (dirty && filePath) await get().saveProject({ background: true })
+  }
 
   /** Any edit that is not part of a run ends it, and so do undo and redo. */
   function endHistoryRun(): void {
@@ -1022,7 +1022,6 @@ export const useStore = create<StoreState>((set, get) => {
     past: [],
     future: [],
     addItem: { open: false, parentId: null, presetSharedSheet: null },
-    formulaLink: null,
     addPage: { open: false, parentId: null },
     addStructure: { open: false, kind: 'component', parentId: null },
     settings: { open: false, nodeId: null },
@@ -1048,18 +1047,18 @@ export const useStore = create<StoreState>((set, get) => {
       await get().openRecent(path)
     },
 
-    setActivity: (a) =>
+    setActivity: (a) => afterGridCraftSave(() =>
       set({
         activity: a,
         analysisSelection: null,
         leadSelection: null,
         seigniorageSelection: null
-      }),
+      })),
     setDataDashboardSection: (section) => set({ dataDashboardSection: section }),
     setGlobalSearch: (q) => set({ globalSearch: q }),
     setExplorerFilter: (q) => set({ explorerFilter: q }),
 
-    goHome: () => set({ view: 'home' }),
+    goHome: () => afterGridCraftSave(() => set({ view: 'home' })),
 
     startNewProject: () => {
       if (!confirmProjectReplacementWhileSimulation('Starting a new project')) return
@@ -1112,6 +1111,7 @@ export const useStore = create<StoreState>((set, get) => {
 
     openProjectFromDisk: async () => {
       if (!confirmProjectReplacementWhileSimulation('Opening another project')) return
+      if (hasPendingGridCraftEdits()) await saveActiveMeasurement()
       const res = await window.api.project.open()
       if (res.canceled) return
       if (res.error || !res.data) return
@@ -1139,6 +1139,7 @@ export const useStore = create<StoreState>((set, get) => {
 
     openRecent: async (path) => {
       if (!confirmProjectReplacementWhileSimulation('Opening another project')) return
+      if (hasPendingGridCraftEdits()) await saveActiveMeasurement()
       if (path.toLowerCase().endsWith('.eestimate-cluster')) return; const res = await window.api.project.openPath(path)
       if (res.error || !res.data) {
         if (localStorage.getItem(LAST_PROJECT_KEY) === path) {
@@ -1169,6 +1170,7 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     saveProject: async (options) => {
+      if (!options?.background && hasPendingGridCraftEdits()) await flushGridCraftEditor()
       const queued = projectSaveChain.then(async () => {
         const { project, filePath } = get()
         if (!project) {
@@ -1197,6 +1199,7 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     saveProjectAs: async () => {
+      if (hasPendingGridCraftEdits()) await flushGridCraftEditor()
       const { project } = get()
       if (!project) return
       const res = await window.api.project.saveAs(
@@ -1215,7 +1218,7 @@ export const useStore = create<StoreState>((set, get) => {
 
     closeProject: () => {
       if (!confirmProjectReplacementWhileSimulation('Closing this project')) return
-      set({
+      const close = (): void => set({
         view: 'home',
         project: null,
         filePath: null,
@@ -1225,7 +1228,6 @@ export const useStore = create<StoreState>((set, get) => {
         past: [],
         future: [],
         addItem: { open: false, parentId: null, presetSharedSheet: null },
-        formulaLink: null,
         addPage: { open: false, parentId: null },
         addStructure: { open: false, kind: 'component', parentId: null },
         settings: { open: false, nodeId: null },
@@ -1233,22 +1235,25 @@ export const useStore = create<StoreState>((set, get) => {
         leadSelection: null,
         seigniorageSelection: null
       })
+      if (hasPendingGridCraftEdits()) void saveActiveMeasurement().then(close, () => undefined)
+      else close()
     },
 
-    select: (id) =>
-      set({
-        selectedId: id,
-        analysisSelection: null,
-        leadSelection: null,
-        seigniorageSelection: null
-      }),
+    select: (id) => {
+      const request = ++selectionRequest
+      const state = get()
+      if (id === state.selectedId && !state.analysisSelection && !state.leadSelection && !state.seigniorageSelection) return
+      afterGridCraftSave(() => {
+        if (request === selectionRequest) set({ selectedId: id, analysisSelection: null, leadSelection: null, seigniorageSelection: null })
+      })
+    },
 
     toggleExpand: (id) =>
       set((s) => ({ expanded: { ...s.expanded, [id]: !s.expanded[id] } })),
 
     setExpanded: (id, value) => set((s) => ({ expanded: { ...s.expanded, [id]: value } })),
 
-    beginRename: (id) => set({ renamingId: id, selectedId: id }),
+    beginRename: (id) => afterGridCraftSave(() => set({ renamingId: id, selectedId: id })),
     cancelRename: () => set({ renamingId: null }),
 
     renameNode: (id, name) => {
@@ -1263,13 +1268,13 @@ export const useStore = create<StoreState>((set, get) => {
       }
     },
 
-    createPage: (parentId, name) => {
+    createPage: (parentId, name) => afterGridCraftSave(() => {
       const trimmed = name.trim()
       if (!trimmed) return
       const page = createNode('page', trimmed, { document: '' })
       mutate((root) => addChild(root, parentId, page))
       set((s) => ({ selectedId: page.id, expanded: { ...s.expanded, [parentId]: true } }))
-    },
+    }),
 
     addComponent: (parentId) => {
       const p = get().project
@@ -1282,7 +1287,7 @@ export const useStore = create<StoreState>((set, get) => {
       set({ addStructure: { open: true, kind: 'subcomponent', parentId } })
     },
 
-    createStructureNode: (name, location, templateId, extra) => {
+    createStructureNode: (name, location, templateId, extra) => afterGridCraftSave(() => {
       const p = get().project
       if (!p) return
       const { kind, parentId } = get().addStructure
@@ -1367,7 +1372,7 @@ export const useStore = create<StoreState>((set, get) => {
         expanded: { ...s.expanded, [parent]: true },
         addStructure: { open: false, kind: 'component', parentId: null }
       }))
-    },
+    }),
 
     setSlrb: (nodeId, data) => {
       mutate((root) => patchNode(root,nodeId,{slrb:data}), `slrb:${nodeId}`)
@@ -1910,7 +1915,8 @@ export const useStore = create<StoreState>((set, get) => {
         itemEditorType: 'spreadsheet'
       })
       mutate((root) => addChild(root, parentId, item))
-      set((s) => ({ selectedId: item.id, expanded: { ...s.expanded, [parentId]: true } }))
+      set((s) => ({ expanded: { ...s.expanded, [parentId]: true } }))
+      get().select(item.id)
     },
 
     addItemsFromMaster: (parentId, items) => {
@@ -1919,7 +1925,7 @@ export const useStore = create<StoreState>((set, get) => {
       validateSorInsertion(items,p.meta.sorYear,p.meta.sorZone ?? 'zone_3')
       const parent = resolveItemParent(p.root, parentId)
       const nodes = items.map((m) =>
-        seedSorMeasurement(createNode('item', m.side !== 'SSR' ? m.description : m.code, {
+        createNode('item', m.side !== 'SSR' ? m.description : m.code, {
           itemSource: m.side,
           itemCode: m.code,
           itemDescription: m.description,
@@ -1929,7 +1935,7 @@ export const useStore = create<StoreState>((set, get) => {
           dataVariant: m.dataVariant,
           morth: m.morth,
           sorCatalogue: m.sorCatalogue
-        }))
+        })
       )
       mutate((root) => addChildren(root, parent.id, nodes))
       set((s) => ({ expanded: { ...s.expanded, [parent.id]: true },
@@ -1941,9 +1947,9 @@ export const useStore = create<StoreState>((set, get) => {
       if (!p || items.length === 0) return
       validateSorInsertion(items,p.meta.sorYear,p.meta.sorZone ?? 'zone_3')
       const parent = resolveItemParent(p.root, parentId)
-      const seed = findSharedOwner(p.root, opts.sharedSheetId)?.spreadsheet
+      const seed = findSharedContentSource(p.root, opts.sharedSheetId)
       const print = findSharedPrintSource(p.root, opts.sharedSheetId)?.print
-      const nodes = seedSharedSorMeasurements(items.map((m) =>
+      const nodes = items.map((m) =>
         createNode('item', m.side !== 'SSR' ? m.description : m.code, {
           itemSource: m.side,
           itemCode: m.code,
@@ -1956,19 +1962,12 @@ export const useStore = create<StoreState>((set, get) => {
           sorCatalogue: m.sorCatalogue,
           sharedSheetId: opts.sharedSheetId,
           sharedSheetName: opts.sharedSheetName,
-          ...(seed ? { spreadsheet: seed } : {}),
+          spreadsheet: seed?.spreadsheet,
+          gridcraft: seed?.gridcraft ? { ...seed.gridcraft, finalValue: null } : undefined,
           ...(print ? { print } : {})
         })
-      ))
-      mutate((root) => {
-        let next = addChildren(root, parent.id, nodes)
-        if (nodes.some(node => node.sorCatalogue)) {
-          for (const member of collectSharedMembers(next, opts.sharedSheetId)) {
-            next = patchNode(next, member.id, { spreadsheet: nodes[0].spreadsheet })
-          }
-        }
-        return next
-      })
+      )
+      mutate((root) => addChildren(root, parent.id, nodes))
       set((s) => ({ expanded: { ...s.expanded, [parent.id]: true },
         project: s.project ? { ...s.project, rateAnalysisOverrides: sorRecipeSnapshots(nodes, s.project.rateAnalysisOverrides) } : null }))
     },
@@ -1978,7 +1977,7 @@ export const useStore = create<StoreState>((set, get) => {
       if (!project || projectDataIds.length === 0) return
       const parent = resolveItemParent(project.root, parentId)
       const wanted = new Set(projectDataIds)
-      const seed = findSharedOwner(project.root, opts.sharedSheetId)?.spreadsheet
+      const seed = findSharedContentSource(project.root, opts.sharedSheetId)
       const print = findSharedPrintSource(project.root, opts.sharedSheetId)?.print
       const nodes = (project.projectData ?? []).flatMap((definition) =>
         wanted.has(definition.id)
@@ -1993,7 +1992,8 @@ export const useStore = create<StoreState>((set, get) => {
                 projectDataId: definition.id,
                 sharedSheetId: opts.sharedSheetId,
                 sharedSheetName: opts.sharedSheetName,
-                ...(seed ? { spreadsheet: seed } : {}),
+                spreadsheet: seed?.spreadsheet,
+                gridcraft: seed?.gridcraft ? { ...seed.gridcraft, finalValue: null } : undefined,
                 ...(print ? { print } : {})
               })
             ]
@@ -2010,13 +2010,17 @@ export const useStore = create<StoreState>((set, get) => {
       const target = findNode(p.root, itemId)
       if (!target || target.kind !== 'item') return
       const owner = findSharedOwner(p.root, sharedSheetId)
+      const source = findSharedContentSource(p.root, sharedSheetId)
       const print = findSharedPrintSource(p.root, sharedSheetId)?.print
       const name = sharedSheetName ?? owner?.sharedSheetName ?? target.sharedSheetName ?? 'Shared sheet'
       mutate((root) => {
         let next = patchNode(root, itemId, {
           sharedSheetId,
           sharedSheetName: name,
-          ...(owner?.spreadsheet ? { spreadsheet: owner.spreadsheet } : {}),
+          ...(source?.spreadsheet ? { spreadsheet: source.spreadsheet } : {}),
+          ...(source?.gridcraft && source.id !== itemId
+            ? { gridcraft: { ...source.gridcraft, finalValue: null }, finalCell: undefined }
+            : {}),
           ...(print ? { print } : {})
         })
         // Keep the display name mirrored on every member.
@@ -2025,6 +2029,49 @@ export const useStore = create<StoreState>((set, get) => {
         }
         return next
       })
+    },
+
+    mergeMeasurementItems: async (itemIds) => {
+      const projectId = get().project?.id
+      await flushGridCraftEditor()
+      const project = get().project
+      if (!project || project.id !== projectId) throw new Error('The active project changed.')
+      const tree = projectTreeIndex(project.root)
+      const individualIds = new Set<string>()
+      const shared = new Map<string, ProjectNode[]>()
+      for (const id of itemIds) {
+        const item = tree.byId.get(id)
+        if (!item || !usesGridCraftMeasurement(item)) throw new Error('A selected measurement sheet is no longer available.')
+        if (item.sharedSheetId) shared.set(item.sharedSheetId, tree.shared.get(item.sharedSheetId)!)
+        else individualIds.add(id)
+      }
+      if (individualIds.size + shared.size < 2) throw new Error('Select at least two measurement sheets to merge.')
+      const items = [...tree.byId.values()].filter((item) => individualIds.has(item.id) ||
+        (item.sharedSheetId && shared.has(item.sharedSheetId)))
+      const destination = items.find((item) => item.sharedSheetId)
+      const name = destination?.sharedSheetName || `${findParent(project.root, (destination ?? items[0]).id)?.name ?? 'Measurements'} — Sheet`
+      const { mergeGridCraftItems } = await import('../lib/gridcraft/mergeItems')
+      const patches = await mergeGridCraftItems(project, items, destination?.sharedSheetId ?? newId(), name)
+      // The merge must include the same workbooks and group membership that were read.
+      await flushGridCraftEditor()
+      const current = get().project
+      const latest = current?.id === projectId && current ? projectTreeIndex(current.root) : undefined
+      if (!latest || items.some((item) => latest.byId.get(item.id) !== item) ||
+          [...shared].some(([id, members]) => latest.shared.get(id)?.length !== members.length)) {
+        throw new Error('An item changed while the sheets were merging. Select Merge again to include the latest edits.')
+      }
+      mutate((root) => patchNodes(root, patches))
+      if (!patches.has(get().selectedId ?? '')) get().select((destination ?? items[0]).id)
+    },
+
+    renameSharedSheet: (sharedSheetId, name) => {
+      const project = get().project
+      const trimmed = name.trim()
+      if (!project || !trimmed) return
+      const members = projectTreeIndex(project.root).shared.get(sharedSheetId) ?? []
+      if (members.some((member) => member.sharedSheetName !== trimmed)) {
+        mutate((root) => patchNodes(root, new Map(members.map((member) => [member.id, { sharedSheetName: trimmed }]))))
+      }
     },
 
     detachItemFromSharedSheet: (itemId) => {
@@ -2235,7 +2282,7 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     setItemEditorType: (id, editorType) => {
-      mutate((root) => patchNode(root, id, { itemEditorType: editorType }))
+      afterGridCraftSave(() => mutate((root) => patchNode(root, id, { itemEditorType: editorType })))
     },
 
     // Page text edits don't record per-keystroke undo history; they just mark dirty.
@@ -2248,26 +2295,27 @@ export const useStore = create<StoreState>((set, get) => {
       })
     },
 
-    setNodeSpreadsheet: (id, spreadsheet) => {
-      const p = get().project
-      if (!p) return
-      // Shared-sheet members keep a synced copy of the same grid bytes, so
-      // every member's final total keeps reading live after any member edits.
-      const edited = findNode(p.root, id)
-      let root = patchNode(p.root, id, { spreadsheet })
-      if (edited?.sharedSheetId) {
-        for (const member of collectSharedMembers(root, edited.sharedSheetId)) {
-          if (member.id !== id) root = patchNode(root, member.id, { spreadsheet })
-        }
+    setGridCraftWorkbook: (id, gridcraft, finalCell, otherFinals) => {
+      const project = get().project
+      if (!project) return
+      const index = projectTreeIndex(project.root)
+      const item = index.byId.get(id)
+      if (!item || item.kind !== 'item' || item.templateGenerated) return
+      const members = item.sharedSheetId ? index.shared.get(item.sharedSheetId) ?? [item] : [item]
+      const layout = gridcraft.layout
+      const patches = new Map<string, Partial<ProjectNode>>()
+      for (const member of members) {
+        const final = member.id === id
+          ? { value: gridcraft.finalValue, cell: finalCell === undefined ? item.finalCell : finalCell ?? undefined }
+          : otherFinals?.[member.id] ?? { value: readFinalValueFromSnapshot(member), cell: member.finalCell }
+        patches.set(member.id, {
+          gridcraft: { ...gridcraft, quantityName: gridcraft.measurementVersion ? gridCraftFinalName(member) : undefined, finalValue: final.value },
+          finalCell: final.cell,
+          print: layout ? { ...member.print, pageSize: layout.pageSize, orientation: layout.orientation } : member.print
+        })
       }
-      set({
-        project: {
-          ...p,
-          root,
-          updatedAt: new Date().toISOString()
-        },
-        dirty: true
-      })
+      const root = patches.size === 1 ? patchNode(project.root, id, patches.get(id)!) : patchNodes(project.root, patches)
+      set({ project: { ...project, root, updatedAt: new Date().toISOString() }, dirty: true })
     },
 
     // Print Layout config edits mark dirty without flooding undo history.
@@ -2285,55 +2333,6 @@ export const useStore = create<StoreState>((set, get) => {
         project: {
           ...p,
           root,
-          updatedAt: new Date().toISOString()
-        },
-        dirty: true
-      })
-    },
-
-    // Chart edits mark dirty without flooding undo history.
-    addNodeChart: (id, chart) => {
-      const p = get().project
-      if (!p) return
-      const node = findNode(p.root, id)
-      const charts = [...(node?.charts ?? []), chart]
-      set({
-        project: { ...p, root: patchNode(p.root, id, { charts }), updatedAt: new Date().toISOString() },
-        dirty: true
-      })
-    },
-
-    updateNodeChart: (id, chartId, patch) => {
-      const p = get().project
-      if (!p) return
-      const node = findNode(p.root, id)
-      if (!node?.charts) return
-      const charts = node.charts.map((c) => (c.id === chartId ? { ...c, ...patch } : c))
-      set({
-        project: { ...p, root: patchNode(p.root, id, { charts }), updatedAt: new Date().toISOString() },
-        dirty: true
-      })
-    },
-
-    removeNodeChart: (id, chartId) => {
-      const p = get().project
-      if (!p) return
-      const node = findNode(p.root, id)
-      if (!node?.charts) return
-      const charts = node.charts.filter((c) => c.id !== chartId)
-      set({
-        project: { ...p, root: patchNode(p.root, id, { charts }), updatedAt: new Date().toISOString() },
-        dirty: true
-      })
-    },
-
-    setNodeFinalCell: (id, cell) => {
-      const p = get().project
-      if (!p) return
-      set({
-        project: {
-          ...p,
-          root: patchNode(p.root, id, { finalCell: cell ?? undefined }),
           updatedAt: new Date().toISOString()
         },
         dirty: true
@@ -2817,33 +2816,33 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
 
-    openLeadMaterial: (selection) =>
+    openLeadMaterial: (selection) => afterGridCraftSave(() =>
       set({
         leadSelection: normalizeLeadSelection(selection),
         analysisSelection: null,
         seigniorageSelection: null,
         activity: 'lead'
-      }),
+      })),
 
     closeLeadMaterial: () => set({ leadSelection: null }),
 
-    openSeigniorage: (selection = { seigCode: null }) =>
+    openSeigniorage: (selection = { seigCode: null }) => afterGridCraftSave(() =>
       set({
         seigniorageSelection: selection,
         analysisSelection: null,
         leadSelection: null,
         activity: 'explorer'
-      }),
+      })),
 
     closeSeigniorage: () => set({ seigniorageSelection: null }),
 
-    openRateAnalysis: (key, nodeId, recipeOnly = false, scopeNodeId) =>
+    openRateAnalysis: (key, nodeId, recipeOnly = false, scopeNodeId) => afterGridCraftSave(() =>
       set({
         analysisSelection: { key, nodeId, recipeOnly, scopeNodeId },
         selectedId: nodeId,
         leadSelection: null,
         seigniorageSelection: null
-      }),
+      })),
 
     closeRateAnalysis: () => set({ analysisSelection: null }),
 
@@ -2942,14 +2941,6 @@ export const useStore = create<StoreState>((set, get) => {
     openAddItem: (parentId, presetSharedSheet) =>
       set({ addItem: { open: true, parentId, presetSharedSheet: presetSharedSheet ?? null } }),
     closeAddItem: () => set({ addItem: { open: false, parentId: null, presetSharedSheet: null } }),
-    startFormulaLink: (link) =>
-      set({ formulaLink: { ...link, commitRequested: false } }),
-    appendFormulaLinkText: (extra) =>
-      set((s) => (s.formulaLink ? { formulaLink: { ...s.formulaLink, text: `${s.formulaLink.text}${extra}`, lastPickStart: undefined } } : {})),
-    cancelFormulaLink: () => set({ formulaLink: null }),
-    requestFormulaLinkCommit: () =>
-      set((s) => (s.formulaLink ? { formulaLink: { ...s.formulaLink, commitRequested: true } } : {})),
-    clearFormulaLink: () => set({ formulaLink: null }),
     openAddPage: (parentId) => set({ addPage: { open: true, parentId } }),
     closeAddPage: () => set({ addPage: { open: false, parentId: null } }),
     closeAddStructure: () => set({ addStructure: { open: false, kind: 'component', parentId: null } }),
@@ -2989,5 +2980,6 @@ export const useStore = create<StoreState>((set, get) => {
 export function useSelectedNode(): ProjectNode | null {
   const root = useStore((state) => state.project?.root ?? null)
   const selectedId = useStore((state) => state.selectedId)
-  return (root && selectedId ? findNode(root, selectedId) : null)
+  if (!root || !selectedId) return null
+  return root.id === selectedId ? root : projectTreeIndex(root).byId.get(selectedId) ?? null
 }

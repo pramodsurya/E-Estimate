@@ -1,27 +1,10 @@
 /**
- * Detail-sheet grid model + flatteners (native rust_xlsxwriter path — no ExcelJS).
- *
- * The model walk is ported from our own converters: the sheet walk mirrors
- * `worksheetTypst.ts` (CellData v/s/p/f, style map, mergeData, row/column
- * dims, drawing resources) and the document walk mirrors `documentTypst.ts`
- * (`TypstDocData`: paragraphs, runs, tables with spans, floating images).
- * Community Univer→ExcelJS converters (mertdeveci5/univerimportexport,
- * casualoffice/sheets) were used only as a cross-check: they target ExcelJS
- * and cover sheets, never Documents — nothing was copied.
- *
- * Approximations (declared, not hidden):
- * - Univer formulas pass the formula teacher (`formulaGate.ts`): proven
- *   Excel-safe formulas are written live (references rebased to the exported
- *   grid); everything else is carried as the computed value.
- * - Hidden rows/columns export zero-sized (hidden), matching the Typst
- *   sheet; the teacher still sees their cells, so references into hidden
- *   rows keep working.
- * - Document sheets use one column profile taken from the widest table;
- *   paragraphs merge across it.
- * - Images anchor at the nearest cell; floating point positions are approximate.
+ * Excel detail grids for document exports and the import of saved measurements.
+ * Documents use the widest table's columns, with paragraphs merged across them.
+ * The legacy workbook import retains supported formulas and cached values.
  */
 import type { TypstDocData } from '../typist-output/documentTypst'
-import { qualifyFormula, rewriteItemCellRefs, type FormulaCellVerdict } from './formulaGate'
+import { qualifyFormula, type FormulaCellVerdict } from './formulaGate'
 import {
   composeUniverCellStyle,
   pxToChars,
@@ -111,6 +94,7 @@ export interface DetailGrid {
   images: GridImage[]
   /** 0-based grid rows after which Excel inserts a horizontal page break. */
   rowBreaks: number[]
+  hideGridlines?: boolean
   /** Optional resolved print geometry. Omission retains the native house defaults. */
   pageSetup?: {
     paperSize?: 'A2' | 'A3' | 'A4' | 'Letter' | 'Legal'
@@ -413,12 +397,8 @@ export interface FlattenSheetOptions {
   sheetName?: string
   /** Receives one verdict per formula cell, in scan order. */
   verdicts?: FormulaCellVerdict[]
-  /**
-   * Cross-sheet tabs exported alongside this grid (upper-cased item code to
-   * tab name). `ITEMCELL("CODE","C18")` rewrites to a native `'Tab'!C18`
-   * reference; codes missing here keep the old cached-value fallback.
-   */
-  itemCellTabs?: Map<string, string>
+  /** Tabs imported alongside this sheet at their original coordinates. */
+  extraSheets?: string[]
 }
 
 /**
@@ -474,16 +454,13 @@ export function flattenSheet(sheet: SheetSnapshotInput, range: CellRangeLike, op
         else out.value = cell.t === 4 && typeof cell.v === 'number' ? String(cell.v) : cell.v
       }
       if (rawFormula) {
-        const rewritten = opts?.itemCellTabs
-          ? rewriteItemCellRefs(rawFormula, opts.itemCellTabs)
-          : null
-        const verdict = qualifyFormula(rewritten?.ok ? rewritten.text : rawFormula, {
+        const verdict = qualifyFormula(rawFormula, {
           startRow: range.startRow,
           startColumn: range.startColumn,
           endRow: range.endRow,
           endColumn: range.endColumn,
           sheetName: opts?.sheetName,
-          extraSheets: opts?.itemCellTabs ? Array.from(new Set(opts.itemCellTabs.values())) : undefined
+          extraSheets: opts?.extraSheets
         })
         if (verdict.ok) out.formula = verdict.excel
         opts?.verdicts?.push({
@@ -691,9 +668,9 @@ export function flattenDocument(doc: TypstDocData): DetailGrid {
       r += 1
       continue
     }
-    const out: GridCell = { r, c: 0, runs: para.runs.map((run) => ({ text: run.text, style: docRunStyle(run) })) }
-    if (para.align === 'center' || para.align === 'right') out.style = { align: para.align, wrap: true }
-    else out.style = { wrap: true }
+    const runs = para.runs.map((run) => ({ text: run.text, style: docRunStyle(run) }))
+    if (para.listMarker) runs.unshift({ text: `${para.listMarker.trimEnd()} `, style: {} })
+    const out: GridCell = { r, c: 0, runs, style: { align: para.align, wrap: true } }
     if (para.backgroundHex) {
       const bg = normRgb(para.backgroundHex)
       if (bg) out.style = { ...out.style, bgRgb: bg }

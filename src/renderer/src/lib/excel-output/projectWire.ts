@@ -5,7 +5,7 @@
  * Mapping rules (fail-loud — unknown keys, unsynced leads, quantity-less
  * rows all throw naming the culprit):
  * - Components: every component/subcomponent node gets an Abstract and
- *   individual external-item detail tabs via prepareComponentExcelParts; sub-components roll
+ *   measurement tabs grouped by paper and orientation; sub-components roll
  *   into their parent as S- rows. General Abstract lines follow the
  *   estimator's componentLines order (top-level components only).
  * - Items: staticQty seeds from the component abstract rawQty; the live
@@ -33,20 +33,20 @@ import { buildDataExcelPayload } from './dataExcel'
 import { buildLeadExcelPayload } from './leadPayload'
 import { buildSeigniorageExcelPayload } from './seignioragePayload'
 import { prepareComponentExcelParts } from './componentDetailPrep'
+import { sanitizeSheetName } from './detailGrid'
+import { applyGridCraftDetails, planGridCraftDetailSheets, type GridCraftDetailPlan } from '../gridcraft/componentExcel'
 import { prepareBundExcelPlan, projectBundSheetNames } from './bundExcel'
 import { buildSlrbOutputModel } from '../slrb'
-import { slrbExcelPlan, slrbExcelItemKey } from '../slrbReport'
+import { slrbExcelPlan } from '../slrbReport'
 import { guideWallTotalKey, prepareGuideWallExcelPlan, projectGuideWallSheetName } from './guideWallExcel'
 import { buildCoverExcelPayload } from './coverExcel'
-import { preparePageExcelPayload, projectPageSheetName, projectSharedSheetName } from './pageExcel'
-import { findSharedOwner, findSharedPrintSource, sharedSheetScopeKey } from '../sharedSheet'
+import { preparePageExcelPayload, projectPageSheetName } from './pageExcel'
 import { itemSheetScopeKey } from '../typist-output/itemTypst'
 import { calculateDataSheets, collectDataSheets, type DataSheet } from '../dataSheets'
 import { buildRateAnalysisRenderData } from '../typist-output/dataTypst'
 import { resolveSeigniorageRowDescription } from '../typist-output/seigniorageTypst'
 import { buildBundOutputModel } from '../typist-output/bund/bundTypst'
 import { buildGuideWallRenderData } from '../typist-output/guidewall/guideWallTypst'
-import { projectItemKey } from '../projectItems'
 import { printedItemCode } from '../sorPresentation'
 import { collectProjectItems, computeProjectPrintInputs, projectDashboardIsReady } from '../projectPrintInputs'
 import { dashboardItemIsSynced } from '../dashboardSync'
@@ -66,25 +66,7 @@ function isComponentKind(node: ProjectNode): boolean {
   return node.kind === 'component' || node.kind === 'subcomponent'
 }
 
-function materialWords(value: string | null | undefined): string[] {
-  return (value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/)
-    .filter((word) => word.length > 2 && !['material', 'other', 'others'].includes(word))
-}
-
-function seigniorageMatchesLeadMaterial(
-  row: ReturnType<typeof computeProjectPrintInputs>['seigniorage']['rows'][number],
-  materialName: string
-): boolean {
-  const wanted = materialWords(materialName)
-  const available = new Set(materialWords([
-    row.materialLabel,
-    row.recipeMaterialDesc,
-    row.charge?.mineral_name
-  ].filter(Boolean).join(' ')))
-  return wanted.length > 0 && (wanted.every((word) => available.has(word)) || wanted.some((word) => available.has(word)))
-}
-
-export async function assembleProjectDashboardInput(project: EestimateProject, preparedDataSheets?: DataSheet[]): Promise<ProjectDashboardInput> {
+export async function assembleProjectDashboardInput(project: EestimateProject, preparedDataSheets?: DataSheet[]): Promise<ProjectDashboardInput & { gridCraftPlans: GridCraftDetailPlan[] }> {
   const items = collectProjectItems(project.root)
   if (!projectDashboardIsReady(project, items)) {
     throw new Error('Project Excel: run Project Sync first — dashboards are not compiled.')
@@ -98,7 +80,7 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
         return payload ? { ...payload, printSettings: excelPrintSettings(resolveExcelDocumentSettings(project, `item-doc-${page.id}`, page)) } : null
       })
   )).filter((page) => page !== null)
-  const nodeById = new Map(items.map((n) => [n.id, n] as [string, ProjectNode]))
+  const nodeIds = new Set(items.map((node) => node.id))
   // Every component/subcomponent node except the root gets its own sheets.
   const sheetComps: ProjectNode[] = []
   const visit = (n: ProjectNode): void => {
@@ -118,7 +100,14 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
   const sheetByNodeId = new Map<string, DataSheet>()
   const sheetsByRecipeKey = new Map<string, DataSheet[]>()
   for (const sheet of dataSheets) {
-    if (sheet.itemNode && !sheetByNodeId.has(sheet.itemNode.id)) sheetByNodeId.set(sheet.itemNode.id, sheet)
+    const usageIds = sheet.usageNodeIds?.length ? sheet.usageNodeIds : [sheet.itemNode.id]
+    for (const id of usageIds) {
+      const existing = sheetByNodeId.get(id)
+      if (existing && existing.id !== sheet.id) {
+        throw new Error(`Project Excel: item '${id}' is linked to more than one DATA rate.`)
+      }
+      sheetByNodeId.set(id, sheet)
+    }
     const list = sheetsByRecipeKey.get(sheet.recipe.itemKey) ?? []
     list.push(sheet)
     sheetsByRecipeKey.set(sheet.recipe.itemKey, list)
@@ -127,9 +116,10 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
   const components: ProjectComponentInput[] = []
   const projectItems: ProjectItemInput[] = []
   const manualDataRows: ProjectDataInput[] = []
-  const itemDataKey = new Map<string, string>()
-  const emittedSharedSheets = new Set<string>()
+  const emittedSharedSheets = new Map<string, string>()
+  const gridCraftPlans: GridCraftDetailPlan[] = []
   for (const comp of sheetComps) {
+    const componentPrint = excelPrintSettings(resolveExcelDocumentSettings(project, `component-${comp.id}`, comp))
     const compRates: Record<string, number | null> = snapshot?.componentRates?.[comp.id] ?? {}
     const compRecipes: Record<string, RateAnalysisRecipe> = snapshot?.componentRecipes?.[comp.id] ?? {}
     const rateOf = (n: ProjectNode): number | undefined => {
@@ -138,7 +128,8 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
     }
     const parts = await prepareComponentExcelParts(project, comp, compRecipes, rateOf)
     const directAbstract = parts.renderData.abstract.filter((row) => !row.sl.startsWith('S'))
-    const itemKeys = parts.directNodes.map((n) => slrbExcelItemKey(n,projectItemKey(n)))
+    // An occurrence owns its measurement cell, even if many items share a DATA rate.
+    const itemKeys = parts.directNodes.map((node) => node.id)
     let templateSheets: ProjectSheetPayload[] = []
     const templateQuantityRefs = new Map<string, ProjectCellRef>()
     if (comp.templateId === 'slrb' && comp.slrb) {
@@ -182,51 +173,56 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
         templateQuantityRefs.set(itemKeys[i], { sheet: guidePlan.sheets[0].name, ...ref })
       })
     }
-    const sharedItems = comp.children.filter((child) => {
-      if (child.kind !== 'item' || !child.sharedSheetId || emittedSharedSheets.has(child.sharedSheetId)) return false
-      emittedSharedSheets.add(child.sharedSheetId)
-      return true
+    for (const item of parts.directNodes) {
+      const sharedTab = item.sharedSheetId && emittedSharedSheets.get(item.sharedSheetId)
+      if (sharedTab && item.finalCell) {
+        templateQuantityRefs.set(item.id, { sheet: sharedTab, r: item.finalCell.row, c: item.finalCell.column })
+      }
+    }
+    const name = sanitizeSheetName(`Detail ${comp.id.slice(-8)} ${comp.name}`)
+    const plans = await planGridCraftDetailSheets(name, project, parts, {
+      marginsMm: componentPrint.marginsMm,
+      existingSharedSheets: emittedSharedSheets
     })
+    for (const plan of plans) {
+      const { qtyRefs, ...sheet } = plan.detailed
+      gridCraftPlans.push(plan)
+      if (plan.sharedSheetId) emittedSharedSheets.set(plan.sharedSheetId, sheet.name)
+      templateSheets.push({
+        ...sheet,
+        printSettings: {
+          ...componentPrint, pageSize: plan.pageSize,
+          orientation: sheet.landscape ? 'landscape' : 'portrait'
+        }
+      })
+      qtyRefs.forEach((ref, index) => {
+        if (ref) templateQuantityRefs.set(itemKeys[index], { sheet: sheet.name, ...ref })
+      })
+    }
     components.push({
       name: comp.name,
       signatures: excelSignatureRows(project, comp.id),
-      printSettings: excelPrintSettings(resolveExcelDocumentSettings(project, `component-${comp.id}`, comp)),
+      printSettings: componentPrint,
       code: comp.itemCode,
       itemKeys,
       headers: parts.headers,
       details: parts.details,
       detailPrintSettings: parts.directNodes.map((item, index) => {
         if (!parts.details[index]) return null
-        const owner = item.sharedSheetId ? findSharedOwner(project.root, item.sharedSheetId) ?? item : item
-        const printNode = item.sharedSheetId ? findSharedPrintSource(project.root, item.sharedSheetId) ?? owner : item
-        return excelPrintSettings(resolveItemExcelDocumentSettings(
-          project,
-          item.sharedSheetId ? sharedSheetScopeKey(item.sharedSheetId) : itemSheetScopeKey(item),
-          { ...owner, print: printNode.print }
-        ))
+        return excelPrintSettings(resolveItemExcelDocumentSettings(project, itemSheetScopeKey(item), item))
       }),
       templateSheets: templateSheets.map((sheet) => ({
         ...sheet,
-        printSettings: excelPrintSettings(resolveExcelDocumentSettings(project, `component-${comp.id}`, comp))
+        printSettings: sheet.printSettings ?? componentPrint
       })),
       pages: (await Promise.all(
-        [...comp.children.filter((child) => child.kind === 'page'), ...sharedItems]
+        comp.children.filter((child) => child.kind === 'page')
           .map(async (page) => {
-            const payload = await preparePageExcelPayload(
-              project,
-              page,
-              page.sharedSheetId ? projectSharedSheetName(page) : projectPageSheetName(page)
-            )
+            const payload = await preparePageExcelPayload(project, page, projectPageSheetName(page))
             if (!payload) return null
-            const owner = page.sharedSheetId ? findSharedOwner(project.root, page.sharedSheetId) ?? page : page
-            const printSource = page.sharedSheetId ? findSharedPrintSource(project.root, page.sharedSheetId) ?? owner : page
             return {
               ...payload,
-              printSettings: excelPrintSettings(resolveItemExcelDocumentSettings(
-                project,
-                page.sharedSheetId ? sharedSheetScopeKey(page.sharedSheetId) : `item-doc-${page.id}`,
-                { ...owner, print: printSource.print }
-              ))
+              printSettings: excelPrintSettings(resolveItemExcelDocumentSettings(project, itemSheetScopeKey(page), page))
             }
           })
       )).filter((page) => page !== null),
@@ -236,7 +232,13 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
       const key = itemKeys[i]
       const recipe = compRecipes[node.id] ?? projectRecipes[node.id]
       let sheet = sheetByNodeId.get(node.id)
-      if (!sheet && recipe) sheet = (sheetsByRecipeKey.get(recipe.itemKey) ?? [])[0]
+      if (!sheet && recipe) {
+        const matches = sheetsByRecipeKey.get(recipe.itemKey) ?? []
+        if (matches.length > 1) {
+          throw new Error(`Project Excel: run Project Sync to resolve the DATA rate for item '${node.itemCode || key}'.`)
+        }
+        sheet = matches[0]
+      }
       let dataKey: string
       if (sheet) {
         dataKey = sheet.id
@@ -257,7 +259,6 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
           leadKeys: []
         })
       }
-      itemDataKey.set(key, dataKey)
       projectItems.push({
         key,
         component: comp.name,
@@ -342,45 +343,16 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
 
   // ---- Seigniorage rows: preserve every backend quantity term. ----
   const seigInputs: ProjectSeigInput[] = []
-  const variantsById = new Map((project.leadChart?.variants ?? []).map((variant) => [variant.id, variant]))
-  const applications = project.leadChart?.applications ?? []
   for (const row of printInputs.seigniorage.rows) {
     if (!row.materialKey && !row.charge && row.seigRate == null) continue
     const description = resolveSeigniorageRowDescription(project, row)
     const terms = (row.quantityTerms ?? []).map((term) => {
-      const node = term.itemNodeId ? nodeById.get(term.itemNodeId) : undefined
-      const itemKey = node ? slrbExcelItemKey(node,projectItemKey(node)) : undefined
-      const matchedApplications = term.itemNodeId
-        ? applications.filter((application) => {
-            if (application.itemNodeId !== term.itemNodeId) return false
-            const sourceVariantId = application.sourceVariantId ?? application.variantId
-            const variant = variantsById.get(sourceVariantId)
-            const adopted = variantsById.get(application.variantId)
-            if (adopted?.weightedLead && !application.sourceVariantId) {
-              throw new Error(
-                `Project Excel: weighted Lead '${adopted.variantName || adopted.materialName}' on Item '${application.itemCode}' has no retained source route. Reapply that weighted Lead once.`
-              )
-            }
-            return Boolean(variant && seigniorageMatchesLeadMaterial(row, variant.materialName))
-          })
-        : []
-      if (matchedApplications.length > 1) {
-        throw new Error(`Project Excel: Seigniorage '${description}' maps to multiple Lead variants for one Item usage.`)
-      }
+      const itemKey = term.itemNodeId && nodeIds.has(term.itemNodeId) ? term.itemNodeId : undefined
       if (itemKey && typeof term.factor === 'number') {
-        return {
-          itemKey,
-          factor: term.factor,
-          leadVariantId:
-            matchedApplications[0]?.sourceVariantId ?? matchedApplications[0]?.variantId
-        }
+        return { itemKey, factor: term.factor }
       }
       if (typeof term.staticQuantity === 'number') {
-        return {
-          staticQty: term.staticQuantity,
-          leadVariantId:
-            matchedApplications[0]?.sourceVariantId ?? matchedApplications[0]?.variantId
-        }
+        return { staticQty: term.staticQuantity }
       }
       throw new Error(`Project Excel: Seigniorage '${description}' contains an unresolved backend quantity term.`)
     })
@@ -443,6 +415,7 @@ export async function assembleProjectDashboardInput(project: EestimateProject, p
     components,
     items: projectItems,
     data: dataInputs,
+    gridCraftPlans,
     leads: leadInputs,
     seigniorage: seigInputs,
     charges
@@ -455,6 +428,7 @@ export async function exportProjectDashboardExcel(): Promise<void> {
   const snapshot = current.dashboardSnapshot
   const dataSheets = await calculateDataSheets(collectDataSheets(current, snapshot?.dataDashboardEntries ?? []))
   const input = await assembleProjectDashboardInput(current, dataSheets)
+  const needsNativeDetails = input.gridCraftPlans.length > 0
   const payload = buildProjectDashboardPayload(input)
   const addressPlan = planProjectAddresses(input)
   const sheetPrintSettings = Object.fromEntries(payload.sheets
@@ -494,7 +468,7 @@ export async function exportProjectDashboardExcel(): Promise<void> {
   const result = await window.api.excel.compile({
     ...dataPayload,
     kind: 'project',
-    preferPath: true,
+    preferPath: !needsNativeDetails,
     printSettings: excelPrintSettings(resolveExcelDocumentSettings(current)),
     sheetPrintSettings,
     lead,
@@ -507,17 +481,20 @@ export async function exportProjectDashboardExcel(): Promise<void> {
       coverCostRef: payload.coverCostRef
     }
   })
-  if (!result || !result.ok || !result.filePath) {
-    throw new Error(result?.error || 'Excel engine did not return a workbook path.')
+  if (!result || !result.ok || (needsNativeDetails ? !result.data : !result.filePath)) {
+    throw new Error(result?.error || 'Excel engine did not return the project workbook.')
   }
   if (typeof window.api.export.workbook !== 'function') {
     throw new Error('Excel export channel is unavailable.')
   }
+  const nativeDetailNames = new Set(input.gridCraftPlans.map((plan) => plan.detailed.name))
+  const otherSheets = payload.sheets.filter(({ name }) => !nativeDetailNames.has(name))
+    .map(({ name, grid }) => ({ name, cells: grid.cells }))
   await window.api.export.workbook(
-    '',
+    needsNativeDetails ? await applyGridCraftDetails(result.data!, input.gridCraftPlans, otherSheets) : '',
     // The native export command appends .xlsx to the supplied name.
     projectExcelFileName(current.meta.name || current.root.name).replace(/\.xlsx$/i, ''),
     undefined,
-    { sourcePath: result.filePath }
+    needsNativeDetails ? undefined : { sourcePath: result.filePath }
   )
 }

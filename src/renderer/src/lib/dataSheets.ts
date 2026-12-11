@@ -21,10 +21,11 @@ import { priceMorthLead } from './morthLeadPricing'
 
 /** One resolved code sheet, exactly as the individual DATA dashboard renders it. */
 export interface DataSheet {
-  /** Stable identity of the sheet (item key plus component scope, when scoped). */
+  /** Stable DATA identity, including the scope of any edited rate. */
   id: string
   itemKey: string
   itemNode: ProjectNode
+  usageNodeIds?: string[]
   group: ProjectItemGroup | null
   scopeNode: ProjectNode | null
   scopeName?: string
@@ -221,8 +222,10 @@ export function collectDataSheets(
     if (!sheet) return []
     return [{
       ...sheet,
+      id: entry.key || sheet.id,
       scopeName: entry.scopeName,
-      usagePath: entry.usages[0]?.path,
+      usagePath: entry.usages?.[0]?.path,
+      usageNodeIds: entry.usages?.map((usage) => usage.nodeId),
       scope: entry.scope
     }]
   })

@@ -71,8 +71,12 @@ export async function compileProjectBookInParts(
     ))
     const compiled = await compileBytes(part.label, source, part.inputs, part.shadowFiles, true)
     issues.push(...compiled.issues.map((issue) => ({ ...issue, label: `${part.label}: ${issue.label}` })))
-    const bytes = compiled.bytes
-    outputs.push({ part, pdf: await PDFDocument.load(bytes) })
+    const pdf = await PDFDocument.load(compiled.bytes)
+    if (part.gridCraftItems?.length) {
+      const { appendGridCraftItemDetails } = await import('../gridcraft/componentPdf')
+      await appendGridCraftItemDetails(pdf, part.gridCraftItems, project, onPhase)
+    }
+    outputs.push({ part, pdf })
   }
 
   // Reserve a stable number of index pages, then compile the index with the

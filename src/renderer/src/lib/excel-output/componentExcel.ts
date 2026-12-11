@@ -10,18 +10,13 @@
 import type { ComponentRenderData } from '../typist-output/componentTypst'
 import type { TypstDocData } from '../typist-output/documentTypst'
 import {
-  anchorImage,
   columnLabel,
   flattenDocument,
-  flattenSheet,
   locateDocumentSourceCell,
   sanitizeSheetName,
-  type CellRangeLike,
   type DetailGrid,
-  type FormulaCellVerdict,
   type GridRichRun,
-  type GridImageInput,
-  type SheetSnapshotInput
+  type GridImageInput
 } from './detailGrid'
 
 export interface ComponentExcelAbstractRow {
@@ -65,24 +60,16 @@ export interface ComponentExcelPayload {
 }
 
 /**
- * Prepared per-item detail input. Built by the caller (dashboard, full
- * runtime): snapshots, ranges, parsed docs, measured images. This module
- * stays dependency-free so node tests load it without mocks.
+ * Prepared document detail and measured images.
  */
 export interface PreparedDetailInput {
   /** Null entry = no detail sheet (template-generated item): index-aligned. */
-  kind: 'sheet' | 'document' | null
-  sheet?: SheetSnapshotInput
-  range?: CellRangeLike | null
+  kind: 'document' | null
   doc?: TypstDocData | null
   images?: GridImageInput[]
-  colWidthsPx?: number[]
-  rowHeightsPx?: number[]
   /** Printed orientation selected for this item. */
   landscape?: boolean
   pageSetup?: DetailGrid['pageSetup']
-  /** Adopted quantity cell in grid coords (rebased 0,0); null = value, no formula. */
-  qtyRef?: { r: number; c: number } | null
   /** Fixed Univer text range that must map to its actual converted Excel cell. */
   documentFinal?: {
     startIndex: number
@@ -99,7 +86,6 @@ export interface ComponentDetailSheet {
   qtyRef: { r: number; c: number } | null
   landscape: boolean
   /** Teacher verdicts for every formula cell on sheet-kind details. */
-  formulaVerdicts: FormulaCellVerdict[]
 }
 
 /** Plain header facts per detail slot (dashboard maps its direct nodes). */
@@ -303,8 +289,7 @@ export function buildComponentDetailedSheet(
  * after content, in order (declared approximation).
  */
 export function buildComponentDetailSheets(
-  inputs: PreparedDetailInput[],
-  opts?: { itemCellTabs?: Map<string, string> }
+  inputs: PreparedDetailInput[]
 ): Array<ComponentDetailSheet | null> {
   const used = new Set<string>()
   const uniqueName = (hint: string): string => {
@@ -322,22 +307,6 @@ export function buildComponentDetailSheets(
   return inputs.map((input) => {
     if (!input || input.kind === null) return null
     const name = uniqueName(input.sheetNameHint || 'Detail')
-    if (input.kind === 'sheet') {
-      if (!input.sheet || !input.range) return null
-      const formulaVerdicts: FormulaCellVerdict[] = []
-      const grid = flattenSheet(input.sheet, input.range, {
-        sheetName: name,
-        verdicts: formulaVerdicts,
-        itemCellTabs: opts?.itemCellTabs
-      })
-      grid.pageSetup = input.pageSetup
-      if ((input.images ?? []).length && (input.colWidthsPx ?? []).length && (input.rowHeightsPx ?? []).length) {
-        for (const img of input.images ?? []) {
-          grid.images.push(anchorImage(input.colWidthsPx ?? [], input.rowHeightsPx ?? [], img))
-        }
-      }
-      return { name, grid, qtyRef: input.qtyRef ?? null, landscape: input.landscape ?? true, formulaVerdicts }
-    }
     if (!input.doc) return null
     const grid = flattenDocument(input.doc)
     grid.pageSetup = input.pageSetup
@@ -388,7 +357,7 @@ export function buildComponentDetailSheets(
       cell.style = { ...cell.style, bgRgb: 'FFF2CC', align: cell.style?.align ?? 'right' }
       delete cell.runs
     }
-    return { name, grid, qtyRef, landscape: input.landscape ?? true, formulaVerdicts: [] }
+    return { name, grid, qtyRef, landscape: input.landscape ?? true }
   })
 }
 

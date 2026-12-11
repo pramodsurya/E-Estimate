@@ -170,4 +170,6 @@ pub struct DetailGridPayload {
     pub row_breaks: Vec<u32>,
     #[serde(default, alias = "pageSetup")]
     pub page_setup: Option<GridPageSetupPayload>,
+    #[serde(default, alias = "hideGridlines")]
+    pub hide_gridlines: bool,
 }

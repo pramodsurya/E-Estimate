@@ -10,11 +10,25 @@ import type {
 import type { IDocumentData, IWorkbookData } from '@univerjs/core'
 import type { DocumentFontFamily } from '../lib/typist-output/documentSettings'
 import type { SorItemSelection } from './sor'
+import type { GridCraftLayout } from '../lib/gridcraft/layout'
 
 export type NodeKind = 'title' | 'page' | 'component' | 'subcomponent' | 'item'
 
 export type ItemSource = 'SSR' | 'SOR' | 'MORTH' | 'PROJECT_DATA' | 'OTHERS'
 export type ItemEditorType = 'spreadsheet' | 'document'
+
+export interface GridCraftDocument {
+  xlsxBase64?: string
+  /** Content address in the project file. Older JSON projects embed xlsxBase64. */
+  workbookRef?: string
+  measurementVersion?: 1
+  richDescriptions?: true
+  quantityName?: string
+  /** Shared workbook with its item descriptions already present in editable rows. */
+  /** The recalculated numeric value at the saved final cell in these workbook bytes. */
+  finalValue: number | null
+  layout?: GridCraftLayout
+}
 
 export type DataVariantKind = 'upto' | 'type' | 'optional_addition' | 'quantity_band'
 
@@ -1838,6 +1852,9 @@ export interface ProjectNode {
 
   /** Spreadsheet item nodes: Univer workbook data stored in the project file. */
   spreadsheet?: SpreadsheetDocument
+
+  /** Private Custom Component measurement workbook, stored as native XLSX. */
+  gridcraft?: GridCraftDocument
 
   /**
    * Shared-sheet group id. Items carrying the same id share one workbook:

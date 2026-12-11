@@ -87,6 +87,15 @@ jobs:
 
       - run: npm ci
 
+      - name: Select and test the stable GridCraft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/prepare-gridcraft.cjs --upgrade
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "GRIDCRAFT_RELEASE_LOCK=$((Resolve-Path 'vendor/gridcraft/release.json').Path)" >> $env:GITHUB_ENV
+
       - name: Bump version and tag
         if: github.event_name == 'workflow_dispatch'
         shell: bash
@@ -168,5 +177,6 @@ jobs:
             fs.writeFileSync("latest.json", JSON.stringify(payload, null, 2));
           ' "$version" "$pub_date" "$sig_content" "$asset_url"
           echo "Uploading $installer_name, its signature and latest.json"
-          gh release upload "$tag" "$installer" "$sig" latest.json --clobber
+          cp vendor/gridcraft/release.json gridcraft-release.json
+          gh release upload "$tag" "$installer" "$sig" latest.json gridcraft-release.json --clobber
           gh release view "$tag" --json assets --jq '.assets[].name' | grep -q '\.exe$'

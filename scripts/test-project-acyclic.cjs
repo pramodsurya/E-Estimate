@@ -185,8 +185,7 @@ async function runTests() {
   const payload = projectExcel.buildProjectDashboardPayload(fixture())
   const names = new Set(payload.sheets.map((s) => s.name))
 
-  // 1. Cell-level graph has no cycles. Sheet-level cycles are EXPECTED
-  // (Abstract -> DATA -> Lead -> Abstract); only cell cycles are real.
+  // 1. Project-owned worksheet formulas are acyclic.
   const formulaCells = new Map()
   for (const sheet of payload.sheets) {
     for (const cell of sheet.grid.cells) {

@@ -97,7 +97,7 @@
 )
 
 // Section 2: Detailed Estimates (Child Items)
-#pagebreak()
+#if EE.items.len() > 0 { pagebreak(weak: true) }
 #for (index, item) in EE.items.enumerate() [
   #if index > 0 [
     #v(14pt)

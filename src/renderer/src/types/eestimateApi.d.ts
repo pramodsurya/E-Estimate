@@ -5,6 +5,7 @@ import type {
   CanalStrataSlopeConfig
 } from './project'
 import type { RateAnalysisRecipe, RateAnalysisSummary } from './rateAnalysis'
+import type { GridCraftRunRequest, GridCraftRunResult } from '../lib/gridcraft/native'
 
 export interface CanalQuantityRow {
   from_ch: number
@@ -437,6 +438,11 @@ export interface EestimateApi {
       error?: string
       durationMs?: number
     }>
+  }
+  gridcraft: {
+    readWorkbook?: (key: string) => Promise<ArrayBuffer>
+    storeWorkbook?: (bytes: Uint8Array<ArrayBuffer>) => Promise<string>
+    run: (request: GridCraftRunRequest) => Promise<GridCraftRunResult>
   }
   image: {
     /** Download an http(s) image in the shell and return a portable data URL. */

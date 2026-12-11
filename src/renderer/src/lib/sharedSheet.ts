@@ -1,18 +1,11 @@
 import type { ProjectNode } from '../types/project'
-import { findNode } from './tree'
 
 /**
  * Shared-sheet groups: one workbook, many logical items.
  *
- * Every member keeps a synced copy of the same grid bytes (fan-out on save),
- * so all existing per-item readers (`finalCell`, `print.range`, Excel/Typst
- * export) keep working unchanged. The group is identified by `sharedSheetId`;
- * the display name is mirrored on every member as `sharedSheetName`.
+ * Members share one saved workbook and retain their own quantity cells.
+ * The group is identified by `sharedSheetId` and uses a shared print area.
  */
-
-export function isSharedSheetMember(node: ProjectNode): boolean {
-  return node.kind === 'item' && typeof node.sharedSheetId === 'string' && node.sharedSheetId.length > 0
-}
 
 /** All members of a shared-sheet group, in tree order. */
 export function collectSharedMembers(root: ProjectNode, sharedSheetId: string): ProjectNode[] {
@@ -46,18 +39,15 @@ export function findSharedOwner(root: ProjectNode, sharedSheetId: string): Proje
 }
 
 /** The group's one print configuration, including projects saved before print areas were shared. */
-export function findSharedPrintSource(root: ProjectNode, sharedSheetId: string): ProjectNode | null {
-  const members = collectSharedMembers(root, sharedSheetId)
+export function findSharedPrintSource(root: ProjectNode, sharedSheetId: string, members = collectSharedMembers(root, sharedSheetId)): ProjectNode | null {
   return members.find((member) => member.print?.range) ?? members.find((member) => member.print) ?? members[0] ?? null
-}
-
-export function sharedSheetScopeKey(sharedSheetId: string): string {
-  return `shared-sheet-${sharedSheetId}`
 }
 
 /** True when a stored workbook snapshot holds at least one cell. */
 export function workbookHasContent(snapshot: unknown): boolean {
   if (!snapshot || typeof snapshot !== 'object') return false
+  const legacyCells = (snapshot as { cells?: Record<string, unknown> }).cells
+  if (legacyCells && Object.keys(legacyCells).length) return true
   const sheets = (snapshot as { sheets?: Record<string, { cellData?: Record<string, unknown> }> }).sheets
   if (!sheets || typeof sheets !== 'object') return false
   return Object.values(sheets).some((sheet) => {
@@ -71,24 +61,7 @@ export function workbookHasContent(snapshot: unknown): boolean {
  * content. A member opening with a blank/stale copy adopts this instead of
  * showing (and then saving back) a blank grid over the group's content.
  */
-export function findSharedContentSource(root: ProjectNode, sharedSheetId: string): ProjectNode | null {
-  return collectSharedMembers(root, sharedSheetId).find((member) => workbookHasContent(member.spreadsheet)) ?? null
-}
-
-export function resolveSharedSheetName(node: ProjectNode, root: ProjectNode | null): string {
-  if (node.sharedSheetName) return node.sharedSheetName
-  if (root && node.sharedSheetId) {
-    const owner = findSharedOwner(root, node.sharedSheetId)
-    if (owner?.sharedSheetName) return owner.sharedSheetName
-  }
-  return 'Shared sheet'
-}
-
-/** Member ids (excluding `nodeId`) whose stored snapshot also needs rewriting. */
-export function sharedSyncTargets(root: ProjectNode, nodeId: string): string[] {
-  const node = findNode(root, nodeId)
-  if (!node?.sharedSheetId) return []
-  return collectSharedMembers(root, node.sharedSheetId)
-    .map((member) => member.id)
-    .filter((id) => id !== nodeId)
+export function findSharedContentSource(root: ProjectNode, sharedSheetId: string, members = collectSharedMembers(root, sharedSheetId)): ProjectNode | null {
+  return members.find((member) => member.gridcraft?.workbookRef || member.gridcraft?.xlsxBase64) ??
+    members.find((member) => workbookHasContent(member.spreadsheet)) ?? null
 }

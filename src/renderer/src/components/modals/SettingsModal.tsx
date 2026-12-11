@@ -5,7 +5,8 @@ import { useStore } from '../../store/useStore'
 import { findNode } from '../../lib/tree'
 import { SETTINGS_DEFAULTS as DEFAULTS, resolveNodeSettings } from '../../lib/nodeSettings'
 import { isRenamable, kindLabel } from '../nodeVisual'
-import type { ItemEditorType, NodeSettings, Orientation } from '../../types/project'
+import { DEFAULT_GRIDCRAFT_PAGE_SIZE, GRIDCRAFT_PAGE_SIZES, isGridCraftPageSize } from '../../lib/gridcraft/paper'
+import type { ItemEditorType, NodeSettings, Orientation, PaperSize } from '../../types/project'
 
 export default function SettingsModal(): JSX.Element {
   const nodeId = useStore((s) => s.settings.nodeId)
@@ -24,16 +25,12 @@ export default function SettingsModal(): JSX.Element {
     node?.itemEditorType ?? 'spreadsheet'
   )
   const [confirmDelete, setConfirmDelete] = useState(false)
-  /**
-   * Orientation for an item is the *same field* Print Layout edits —
-   * `print.orientation` — read through the same fallback chain. Two doors into
-   * one setting, so neither can drift from the other. Seeded here rather than in
-   * `cfg`, which is the container-level NodeSettings and a different thing.
-   */
+  const inherited = project && node ? resolveNodeSettings(project.root, node.id) : DEFAULTS
+  const [itemPageSize, setItemPageSize] = useState<PaperSize>(
+    node?.print?.pageSize ?? node?.gridcraft?.layout?.pageSize ?? inherited.pageSize
+  )
   const [itemOrientation, setItemOrientation] = useState<Orientation>(
-    node?.print?.orientation ??
-      (project && node ? resolveNodeSettings(project.root, node.id).orientation : undefined) ??
-      'portrait'
+    node?.print?.orientation ?? node?.gridcraft?.layout?.orientation ?? inherited.orientation
   )
   const [cfg, setCfg] = useState<Required<NodeSettings>>({
     ...DEFAULTS,
@@ -52,14 +49,16 @@ export default function SettingsModal(): JSX.Element {
   const renamable = isRenamable(node)
   const isItem = node.kind === 'item'
   const isTitle = node.kind === 'title'
+  const pageSize = itemEditorType === 'spreadsheet' && !isGridCraftPageSize(itemPageSize)
+    ? DEFAULT_GRIDCRAFT_PAGE_SIZE : itemPageSize
   const save = (): void => {
     if (renamable && name.trim() && name.trim() !== node.name) renameNode(node.id, name.trim())
     if (isItem) {
       if (itemEditorType !== (node.itemEditorType ?? 'spreadsheet')) {
         setItemEditorType(node.id, itemEditorType)
       }
-      if (itemOrientation !== node.print?.orientation) {
-        setNodePrint(node.id, { ...node.print, orientation: itemOrientation })
+      if (pageSize !== node.print?.pageSize || itemOrientation !== node.print?.orientation) {
+        setNodePrint(node.id, { ...node.print, pageSize, orientation: itemOrientation })
       }
     } else {
       updateNodeSettings(node.id, cfg)
@@ -131,33 +130,38 @@ export default function SettingsModal(): JSX.Element {
               data-tour="settings-editor-type"
               className="select-input"
               value={itemEditorType}
+              disabled={Boolean(node.sharedSheetId)}
               onChange={(event) => setEditorType(event.target.value as ItemEditorType)}
             >
-              <option value="spreadsheet">Spreadsheet (Univer)</option>
-              <option value="document">Document (Univer)</option>
+              <option value="spreadsheet">Spreadsheet (GridCraft)</option>
+              <option value="document">Document (Univer Docs)</option>
             </select>
-          </div>
-          <div className="settings-note">
-            New items use Spreadsheet by default. Univer workbook content is stored in the project
-            file.
           </div>
 
           <div className="field">
-            <label className="field-label">Orientation</label>
-            <select
-              data-tour="settings-orientation"
-              className="select-input"
-              value={itemOrientation}
-              onChange={(event) => setItemOrientation(event.target.value as Orientation)}
-            >
-              <option value="portrait">Portrait</option>
-              <option value="landscape">Landscape</option>
-            </select>
-          </div>
-          <div className="settings-note">
-            The same setting as Orientation in this item’s Print Layout — change it in either place
-            and both show the change. Portrait suits a narrow measurement table; landscape suits a
-            wide one, and applies to this item alone.
+            <div className="field-label">Page Layout</div>
+            <div className="field-row">
+              <label className="field">
+                <span className="field-label">Paper Size</span>
+                <select className="select-input" value={pageSize} onChange={(event) => setItemPageSize(event.target.value as PaperSize)}>
+                  {(itemEditorType === 'spreadsheet' ? GRIDCRAFT_PAGE_SIZES : [...GRIDCRAFT_PAGE_SIZES, 'A2']).map((paper) => (
+                    <option key={paper} value={paper}>{paper}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">Orientation</span>
+                <select
+                  data-tour="settings-orientation"
+                  className="select-input"
+                  value={itemOrientation}
+                  onChange={(event) => setItemOrientation(event.target.value as Orientation)}
+                >
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                </select>
+              </label>
+            </div>
           </div>
         </>
       ) : (

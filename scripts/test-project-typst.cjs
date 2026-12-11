@@ -30,8 +30,8 @@ const source = fs.readFileSync(
   path.join(root, 'src/renderer/src/lib/typist-output/project.typ'),
   'utf8'
 )
-const univerComponent = fs.readFileSync(
-  path.join(root, 'src/renderer/src/lib/typist-output/univerComponent.typ'),
+const componentPrint = fs.readFileSync(
+  path.join(root, 'src/renderer/src/lib/typist-output/componentPrint.typ'),
   'utf8'
 )
 const componentTypstSource = fs.readFileSync(
@@ -83,9 +83,8 @@ const prelude = `
 }
 #let render-markup(t) = if t == none or t == "" { [] } else { [#t] }
 #let render-description(item) = [#item.at("description", default: "")]
-#let render-univer-sheet(data, repeat-header-rows: 0, show-gridlines: true, range-override: none, images: none, column-scale: 1) = []
 #let render-univer-doc(data) = []
-${univerComponent}
+${componentPrint}
 `
 
 const payload = {
@@ -203,12 +202,18 @@ function loadBookApi() {
       itemSheetShadowFiles: () => ({}),
       itemSheetTypstTemplate: () => '= Page\n',
       resolveItemSheetDocumentSettings: () => ({}),
-      itemSheetScopeKey: (node) => node.sharedSheetId ? `shared-sheet-${node.sharedSheetId}` : `item-sheet-${node.id}`
+      itemSheetScopeKey: (node) => `item-doc-${node.id}`
     },
     './documentSettings': {
-      applyDocumentSettingsToTypst: (src) => src
+      applyDocumentSettingsToTypst: (src) => src,
+      parseDocumentSettingsFromTypst: () => null
     },
     './componentTypst': {
+      componentScopeKey: (node) => `component-${node.id}`,
+      migrateComponentItemFlow: (source) => source,
+      resolveComponentDocumentSettings: () => ({
+        pageSize: 'A4', orientation: 'portrait', margins: { top: 20, right: 15, bottom: 20, left: 25 }
+      }),
       resolveComponentPrintPart: (project, node, _recipes, _rateOf, options) => ({
         scopeKey: `component-${node.id}`,
         label: node.name,
@@ -219,9 +224,12 @@ function loadBookApi() {
         compileInputs: {
           'ee-data': JSON.stringify({
             component: { name: node.name, totalFormatted: '0' },
-            items: [],
-            itemScope: options?.itemScope ?? 'all',
-            includeExternalItems: options?.includeExternalItems ?? true
+            items: node.children.filter((child) =>
+              child.kind === 'item' && (child.templateGenerated || child.itemEditorType === 'document') &&
+              !options?.excludedItemIds?.has(child.id) &&
+              (options?.includeExternalItems || child.templateGenerated)
+            ),
+            itemScope: options?.itemScope ?? 'all'
           })
         },
         shadowFiles: {}
@@ -236,11 +244,10 @@ function loadBookApi() {
         return visit(root)
       }
     },
-    '../sharedSheet': {
-      findSharedOwner: (root, id) => root.children?.flatMap((node) => [node, ...(node.children ?? [])]).find((node) => node.sharedSheetId === id) ?? null,
-      findSharedContentSource: (root, id) => root.children?.find((node) => node.sharedSheetId === id) ?? null,
-      findSharedPrintSource: (root, id) => root.children?.find((node) => node.sharedSheetId === id) ?? null
+    '../gridcraft/scope': {
+      componentGridCraftItems: (node) => node.children.filter((child) => !child.templateGenerated && child.gridcraft)
     },
+    '../itemOrder': { sortScheduleItems: (items) => items },
     './individualItemsTypst': {INDIVIDUAL_ITEMS_SCOPE:'individual-items',individualItemsCompileInputs:()=>({'ee-individual-items':'{}'}),resolvedIndividualItemsTypstSource:()=> '= Individual Items\n'},
     './dataTypst': {
       dataSheetsCompileInputs: () => ({ 'ee-data': '{}' }),
@@ -461,7 +468,7 @@ const stubProject = {
         kind: 'component',
         name: 'Earthwork',
         children: [
-          { id: 'item-1', kind: 'item', name: 'Excavation', children: [] }
+          { id: 'item-1', kind: 'item', name: 'Excavation', itemEditorType: 'document', children: [] }
         ]
       }
     ]
@@ -487,22 +494,33 @@ assert.deepEqual(
 )
 const componentPart = collected.find((part) => part.kind === 'component')
 assert(componentPart.source.includes('EE.component.name'), 'uses saved component Typst')
-assert.equal(JSON.parse(componentPart.inputs['ee-data']).itemScope, 'all')
-assert.equal(JSON.parse(componentPart.inputs['ee-data']).includeExternalItems, false, 'component loop receives template-owned items only')
-assert.equal(
-  collected.some((part) => part.kind === 'item'),
-  true,
-  'emits external items with their own Typst source even when component source loops items'
+const componentInput = JSON.parse(componentPart.inputs['ee-data'])
+assert.equal(componentInput.itemScope, 'direct')
+assert.deepEqual(componentInput.items.map((item) => item.id), ['item-1'], 'standard items flow in the component layout')
+assert.ok(!collected.some((part) => part.kind === 'item'), 'standard items are printed once')
+
+const summaryOnlyProject = {
+  ...stubProject,
+  printStudioDocuments: { 'component-c1': savedComponent }
+}
+assert.ok(
+  collectProjectTypstParts(summaryOnlyProject).some((part) => part.kind === 'item'),
+  'saved layouts without item details still receive item sheets'
 )
 const customItemProject = {
   ...stubProject,
   printStudioDocuments: {
     ...stubProject.printStudioDocuments,
-    'item-sheet-item-1': '= Custom item layout\n'
+    'item-doc-item-1': '= Custom item layout\n'
   }
 }
 const customItemParts = collectProjectTypstParts(customItemProject)
-assert.equal(customItemParts.find((part) => part.id === 'item-sheet-item-1').source, '= Custom item layout\n', 'project PDF uses saved item Typst')
+assert.equal(customItemParts.find((part) => part.id === 'item-doc-item-1').source, '= Custom item layout\n', 'project PDF uses saved item Typst')
+assert.deepEqual(
+  JSON.parse(customItemParts.find((part) => part.kind === 'component').inputs['ee-data']).items,
+  [],
+  'the separately rendered item is omitted from the component detail flow'
+)
 const componentSequence = assembleComponentPrintWithItems(
   customItemProject,
   customItemProject.root.children[1],
@@ -510,7 +528,7 @@ const componentSequence = assembleComponentPrintWithItems(
   {},
   () => undefined
 )
-assert(componentSequence.mainContent.includes('#include "parts/item-sheet-item-1.typ"'), 'component PDF includes the item source as its own page')
+assert(componentSequence.mainContent.includes('#include "parts/item-doc-item-1.typ"'), 'component PDF includes the item source as its own page')
 assert.equal(componentSequence.parts[1].source, '= Custom item layout\n', 'component preview uses saved item Typst')
 assert.equal(JSON.parse(componentSequence.parts[0].inputs['ee-data']).itemScope, 'direct')
 const componentCompiler = NodeCompiler.create({ workspace: root })
@@ -540,14 +558,23 @@ const sharedBookProject = {
     children: stubProject.root.children.map((node) => node.id === 'c1'
       ? { ...node, children: [
           ...node.children,
-          { id: 'shared-a', kind: 'item', name: 'Code A', sharedSheetId: 'group-1', sharedSheetName: 'Measurement Sheet', children: [] },
-          { id: 'shared-b', kind: 'item', name: 'Code B', sharedSheetId: 'group-1', sharedSheetName: 'Measurement Sheet', children: [] }
+          { id: 'shared-a', kind: 'item', name: 'Code A', sharedSheetId: 'group-1', sharedSheetName: 'Measurement Sheet', gridcraft: { xlsxBase64: 'workbook' }, children: [] },
+          { id: 'shared-b', kind: 'item', name: 'Code B', sharedSheetId: 'group-1', sharedSheetName: 'Measurement Sheet', gridcraft: { xlsxBase64: 'workbook' }, children: [] }
         ] }
       : node)
   }
 }
 const sharedBookParts = collectProjectTypstParts(sharedBookProject)
-assert.deepEqual(sharedBookParts.filter((part) => part.kind === 'item').map((part) => part.id), ['item-sheet-item-1', 'shared-sheet-group-1'], 'each ordinary item has its own page and shared members produce one group page')
+assert.deepEqual(
+  sharedBookParts.flatMap((part) => part.gridCraftItems ?? []).map((item) => item.id),
+  ['shared-a'],
+  'the project passes one copy of the shared workbook to GridCraft for printing'
+)
+assert.deepEqual(
+  JSON.parse(sharedBookParts.find((part) => part.kind === 'component').inputs['ee-data']).items.map((item) => item.id),
+  ['item-1'],
+  'the ordinary item flows with the component and the shared workbook prints separately'
+)
 
 const mixedTemplateProject = {
   ...stubProject,
@@ -557,20 +584,21 @@ const mixedTemplateProject = {
       id: 'bund-1',
       kind: 'component',
       name: 'Bund',
+      templateId: 'bund',
       children: [
         { id: 'generated-qty', kind: 'item', name: 'Bund quantity', templateGenerated: true, children: [] },
-        { id: 'manual-extra', kind: 'item', name: 'External item', children: [] }
+        { id: 'manual-extra', kind: 'item', name: 'External item', gridcraft: { xlsxBase64: 'workbook' }, children: [] }
       ]
     }]
   },
   printStudioDocuments: { 'component-bund-1': '= Bund template pages\n' }
 }
 const mixedParts = collectProjectTypstParts(mixedTemplateProject)
-const separateItems = mixedParts.filter((part) => part.kind === 'item')
+const separateItems = mixedParts.flatMap((part) => part.gridCraftItems ?? [])
 assert.deepEqual(
   separateItems.map((part) => part.id),
-  ['item-sheet-manual-extra'],
-  'template-generated items stay owned by the component; only external items become separate pages'
+  ['manual-extra'],
+  'template-generated items stay owned by the component while the external workbook goes to GridCraft'
 )
 
 // Audit the exact JSON-file input path used by included book parts, with duplicate values in distinct scopes.

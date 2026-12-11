@@ -2,7 +2,6 @@
  * Core Headless Operations for E-Estimate.
  * Used by CLI, Tests, and MCP Server.
  */
-const fs = require('node:fs')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { isDeepStrictEqual } = require('node:util')
@@ -10,6 +9,7 @@ const { loadTs, supabase, getDashboardSync } = require('./ts-loader.cjs')
 
 const tree = loadTs('src/renderer/src/lib/tree.ts')
 const projectFile = loadTs('src/renderer/src/lib/projectFile.ts')
+const projectContainer = require('./project-container.cjs')
 const sharedSheet = loadTs('src/renderer/src/lib/sharedSheet.ts')
 const documentFinal = loadTs('src/renderer/src/lib/documentFinal.ts')
 const itemCellRef = loadTs('src/renderer/src/lib/itemCellRef.ts')
@@ -57,18 +57,14 @@ configureNativeRateAnalysis({
  * Load project from disk
  */
 function loadProject(projectPath) {
-  const content = fs.readFileSync(projectPath, 'utf8')
-  const json = JSON.parse(content)
-  return projectFile.expandLoadedProject(json)
+  return projectContainer.load(projectPath, projectFile.expandLoadedProject)
 }
 
 /**
  * Save project to disk
  */
 function saveProject(project, projectPath) {
-  const compacted = projectFile.compactProjectForSave(project)
-  fs.writeFileSync(projectPath, JSON.stringify(compacted, null, 2), 'utf8')
-  return projectPath
+  return projectContainer.save(project, projectPath, projectFile.compactProjectForSave)
 }
 
 /**

@@ -307,8 +307,8 @@ const chapter1: TutorialChapter = {
       body:
         'Portrait suits a narrow measurement table — a few columns down a tall page. Landscape is for the wide ' +
         'ones: many columns, a lead chart, a rate analysis that would otherwise be squeezed or split across ' +
-        'sheets. It applies to this item alone, so one wide table need not turn the whole estimate sideways. The ' +
-        'same setting sits in this item’s Print Layout — change it in either place and both agree.',
+        'sheets. The Page Layout settings here apply to this item. Spreadsheet items also show these settings ' +
+        'in their measurement toolbar.',
       primary: 'Understood — carry on',
       screen: 'the item settings dialog',
       target: { selector: '[data-tour="settings-orientation"]', placement: 'bottom' }

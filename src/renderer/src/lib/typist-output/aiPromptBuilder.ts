@@ -156,13 +156,10 @@ Component Report Sections & Available Helpers:
    - Or iterate manually: #for row in EE.abstract [ ... ]
      Fields in each row: row.sl, row.heading, row.description, row.qty, row.unit, row.rate, row.amount
 3. Detailed Estimates (Child Items):
-   - Iterate child items: #for item in EE.items [ #pagebreak() #render-component-item(item) ]
-   - Or render individually:
-     #if item.editorType == "spreadsheet" [
-       #render-univer-sheet(item.univer, repeat-header-rows: 0, show-gridlines: true)
-     ] else if item.editorType == "document" [
-       #render-univer-doc(item.document)
-     ]
+   - Let item details flow: #for item in EE.items [ #render-component-item(item) #v(12pt) ]
+   - To start details on a fresh page, use #if EE.items.len() > 0 { pagebreak(weak: true) } before the loop.
+   - Use #render-univer-doc(item.document) when laying out a document item separately.
+   - Print Studio adds GridCraft measurement pages after the component report.
 4. Signatures:
    - Preserve #signature-footer(EE_SIGNATURE) at the end of the document. It must remain bottom-anchored, never inline between content sections.
 
@@ -245,7 +242,7 @@ Your .typ file MUST start with this exact block using concrete literal values (N
 
 ## 2. Multi-Page & Mixed Page Size Rules (e.g. Page 1 A4, Page 2 A3 Landscape):
 Typst natively supports mixed page sizes and orientations in a single document!
-If you need different page sizes (for example: Page 1 A4 Portrait for the summary/identity header, and Page 2 A3 Landscape for wide Univer spreadsheets, site drawings, or large engineering schedules):
+If you need different page sizes (for example: Page 1 A4 Portrait for the summary/identity header, and Page 2 A3 Landscape for site drawings or large engineering schedules):
 Transition smoothly using \`#pagebreak()\` followed by a new \`#set page(...)\`:
 
 \`\`\`typst
@@ -271,7 +268,6 @@ In E-Estimate Print Studio and exported PDFs, each page automatically renders in
 
 ## 3. Available Document Variables:
 ${vars.length > 0 ? vars.map((v) => `- \`${v.key}\`: "${v.value}" (Typst: \`${v.snippet}\`)`).join('\n') : '*(No scalar variables)*'}
-- \`EE.univer\`: Active Univer spreadsheet workbook data. Rendered natively using \`#render-univer-sheet(EE.univer)\`.
 - \`EE.document\`: Active Univer document data. Rendered natively using \`#render-univer-doc(EE.document)\`.
 
 ---

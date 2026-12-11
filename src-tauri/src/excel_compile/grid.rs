@@ -256,6 +256,9 @@ pub(crate) fn write_detail_grid(
     image_dir: &std::path::Path,
     image_counter: &AtomicU64,
 ) -> Result<(), XlsxError> {
+    if grid.hide_gridlines {
+        ws.set_screen_gridlines(false);
+    }
     // Omitted setup retains the historical A4 house default. Standalone
     // drivers can pass the same resolved paper/margins used by Typst.
     let setup = grid.page_setup.as_ref();

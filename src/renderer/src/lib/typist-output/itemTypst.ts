@@ -1,48 +1,15 @@
-/**
- * Single-item, spreadsheet-only Typst document.
- *
- * This is the same "runtime-data is variable, everything else is layout" pattern
- * as the Lead and Seigniorage statements, but scoped to one item's sheet.
- *
- * The SHEET ITSELF is content. Rather than flattening cells into a thin data
- * dump, the table body is rendered faithfully through `worksheetToTypst` — the
- * Typst twin of the HTML print path (`lib/printRender.ts`). Gridlines, fills,
- * borders, merges, rich text, number formats, column widths and wrapping are all
- * preserved, so the printed grid looks exactly like the spreadsheet.
- *
- * LAYOUT (title banner, project/description/unit header, page setup, signature
- * block) is CODE in this stable template. Item identity (name, code, unit,
- * description) and the signature rows are VARIABLE — handed to the compiler as
- * the `ee-data` input, so a restyled layout keeps them intact and any new rows
- * the estimator types still appear when the sheet is re-compiled.
- *
- * A saved per-item template is stored in
- * `project.printStudioDocuments['item-sheet-<nodeId>']`.
- */
-
-import defaultItemTemplate from './item.typ?raw'
-import defaultSharedSheetTemplate from './sharedSheet.typ?raw'
+/** Typst rendering for the Introduction and item documents. */
 import defaultItemDocTemplate from './itemdoc.typ?raw'
-import univerSheetPrelude from './univerSheet.typ?raw'
 import univerDocPrelude from './univerDoc.typ?raw'
-import type { CellRange, EestimateProject, Margins, PrintConfig, ProjectNode } from '../../types/project'
+import type { EestimateProject, Margins, ProjectNode } from '../../types/project'
 import {
   extractDocumentMedia,
   parseDocumentToTypstData,
   type TypstDocData
 } from './documentTypst'
-import { computeUsedRange, PAPER_MM, PX_PER_MM } from '../printRender'
-import {
-  worksheetToTypst,
-  extractSheetImages,
-  type SheetTypstOptions,
-  type WorksheetSnapshotLike
-} from './worksheetTypst'
-import { createUniverWorkbookData, usedCellRange } from '../univerSpreadsheet'
-import { attachEeDisplayText, type EeWorkbookLike } from './univerDisplayText'
+import { PAPER_MM } from '../printRender'
 import { nodeDisplayName } from '../../components/nodeVisual'
 import { printedItemDescription } from '../sorPresentation'
-import { findSharedContentSource, findSharedOwner, findSharedPrintSource, sharedSheetScopeKey } from '../sharedSheet'
 import { getItemRate, readFinalValueFromSnapshot } from '../finalNumber'
 import {
   applyDocumentSettingsToTypst,
@@ -121,107 +88,19 @@ export interface ItemSheetRenderData {
   /** Page geometry — variable, so the layout code controls the page too. */
   setup: ItemSheetSetupData
   signature: Array<{ designation: string; office: string }>
-  /** Raw Univer workbook snapshot for native Typst rendering */
-  univer: unknown
   /** Parsed Univer document representation for native Typst rendering */
   document?: TypstDocData
-  /** Images and charts to float over the spreadsheet */
+  /** Document drawings for the layout. */
   images: ItemMediaItem[]
   /** Media gallery for user inspection and AI prompt generation in Print Studio */
   gallery: ItemMediaItem[]
-  printConfig: {
-    showGridlines: boolean
-    repeatHeaderRows: number
-    showRowColHeaders: boolean
-    range: CellRange | null
-    columnScale: number
-  }
 }
 
 export function itemSheetScopeKey(node: ProjectNode): string {
-  if (node.sharedSheetId && node.itemEditorType !== 'document') return sharedSheetScopeKey(node.sharedSheetId)
   return node.itemEditorType === 'document' || node.kind === 'page'
     ? `item-doc-${node.id}`
     : `item-sheet-${node.id}`
 }
-
-/* ------------------------------------------------------------------ */
-/* Item sheet config + effective print area                            */
-/* ------------------------------------------------------------------ */
-
-function itemPrintConfig(item: ProjectNode): PrintConfig {
-  const isDoc = item.itemEditorType === 'document'
-  const fallbackRange = isDoc ? null : (usedCellRange(item.spreadsheet, item.finalCell) ?? null)
-  return {
-    range: item.print?.range ?? fallbackRange,
-    pageSize: item.print?.pageSize,
-    orientation: item.print?.orientation,
-    margins: item.print?.margins,
-    scaleMode: item.print?.scaleMode,
-    scalePercent: item.print?.scalePercent,
-    fitToWidthPages: item.print?.fitToWidthPages,
-    repeatHeaderRows: item.print?.repeatHeaderRows ?? 0,
-    showRowColHeaders: item.print?.showRowColHeaders ?? false,
-    showGridlines: item.print?.showGridlines ?? true
-  }
-}
-
-/** Resolve the config merged with the node's inherited page settings. */
-function resolveItemConfig(project: EestimateProject, item: ProjectNode): PrintConfig {
-  const inherited = resolveNodeSettings(project.root, item.id)
-  const own = itemPrintConfig(item)
-  return {
-    ...own,
-    pageSize: own.pageSize ?? inherited.pageSize,
-    orientation: own.orientation ?? inherited.orientation,
-    margins: own.margins ?? inherited.margins,
-    repeatHeaderRows: own.repeatHeaderRows ?? 0,
-    showRowColHeaders: own.showRowColHeaders ?? false,
-    showGridlines: own.showGridlines ?? true
-  }
-}
-
-/** The column fit-scale: widths shrink to the printable area, never stretch. */
-export function columnScaleFor(
-  snapshot: WorksheetSnapshotLike,
-  config: PrintConfig,
-  settings: DocumentSettings
-): number {
-  if (!snapshot) return 1
-  if ((config as unknown as { columnScale?: number }).columnScale != null) {
-    return (config as unknown as { columnScale?: number }).columnScale!
-  }
-  if (config.scaleMode === 'percent' && typeof config.scalePercent === 'number' && config.scalePercent > 0) {
-    return config.scalePercent / 100
-  }
-  if (config.scaleMode !== 'fit-page' && !config.fitToWidthPages) {
-    return 1
-  }
-  const sheet = (snapshot.sheets?.[snapshot.sheetOrder?.[0] ?? ''] ??
-    Object.values(snapshot.sheets ?? {})[0]) as
-    | { columnData?: Record<number, { w?: number; hd?: number }>; defaultColumnWidth?: number }
-    | undefined
-  const range = config.range ?? computeUsedRange(
-    sheet as unknown as Parameters<typeof computeUsedRange>[0]
-  )
-  if (!sheet || !range) return 1
-  const defColW = sheet.defaultColumnWidth ?? 88
-  let contentMm = 0
-  for (let c = range.startColumn; c <= range.endColumn; c += 1) {
-    if (sheet.columnData?.[c]?.hd === 1) continue
-    contentMm += (sheet.columnData?.[c]?.w ?? defColW) / PX_PER_MM
-  }
-  const paper = PAPER_MM[settings.pageSize]
-  const printableWmm =
-    (settings.orientation === 'landscape' ? paper.h : paper.w) -
-    settings.margins.left -
-    settings.margins.right
-  return contentMm > 0 && printableWmm > 0 ? Math.min(1, printableWmm / contentMm) : 1
-}
-
-/* ------------------------------------------------------------------ */
-/* Render data builder                                                 */
-/* ------------------------------------------------------------------ */
 
 function fmtQty(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '—'
@@ -262,130 +141,8 @@ function setupFromSettings(settings: DocumentSettings): ItemSheetSetupData {
   }
 }
 
-/** Extract sheet drawings and anchored Chart.js graphs into shadow file paths and media metadata. */
-export function extractItemMedia(
-  item: ProjectNode,
-  range?: CellRange | null,
-  options?: { scopePrefix?: boolean }
-): ExtractedMedia {
-  if (item.itemEditorType === 'document' || item.kind === 'page') {
-    return extractDocumentMedia(item)
-  }
-  const snapshot = createUniverWorkbookData(item) as WorksheetSnapshotLike
-  const sheet = (snapshot.sheets?.[snapshot.sheetOrder?.[0] ?? ''] ??
-    Object.values(snapshot.sheets ?? {})[0]) as
-    | {
-        columnData?: Record<number, { w?: number; hd?: number }>
-        rowData?: Record<number, { h?: number; ah?: number; hd?: number }>
-        defaultColumnWidth?: number
-        defaultRowHeight?: number
-      }
-    | undefined
-
-  const shadowFiles: Record<string, string> = {}
-  const images: ItemMediaItem[] = []
-  const gallery: ItemMediaItem[] = []
-
-  let rangeLeft = 0
-  let rangeTop = 0
-  if (range && sheet) {
-    const defW = sheet.defaultColumnWidth ?? 88
-    for (let c = 0; c < range.startColumn; c++) {
-      if (sheet.columnData?.[c]?.hd === 1) continue
-      rangeLeft += sheet.columnData?.[c]?.w ?? defW
-    }
-    const defH = sheet.defaultRowHeight ?? 24
-    for (let r = 0; r < range.startRow; r++) {
-      if (sheet.rowData?.[r]?.hd === 1) continue
-      rangeTop += sheet.rowData?.[r]?.ah ?? sheet.rowData?.[r]?.h ?? defH
-    }
-  }
-
-  const itemPrefix = item.id ? `${item.id.replace(/[^a-zA-Z0-9_-]/g, '_')}_` : ''
-  const usePrefix = options?.scopePrefix === true
-
-  // 1. Univer sheet drawings
-  const sheetImages = extractSheetImages(snapshot)
-  sheetImages.forEach((img, idx) => {
-    const id = `drawing_${idx + 1}`
-    const scopedPath = `images/${itemPrefix}sheet_drawing_${idx + 1}.png`
-    const legacyPath = `images/sheet_drawing_${idx + 1}.png`
-    const chosenPath = usePrefix ? scopedPath : legacyPath
-    shadowFiles[scopedPath] = img.source
-    shadowFiles[legacyPath] = img.source
-    const relLeftPx = Math.round(Math.max(0, img.left - rangeLeft))
-    const relTopPx = Math.round(Math.max(0, img.top - rangeTop))
-    const widthPt = (img.width * 0.75).toFixed(1)
-    const heightPt = (img.height * 0.75).toFixed(1)
-    const dxPt = (relLeftPx * 0.75).toFixed(1)
-    const dyPt = (relTopPx * 0.75).toFixed(1)
-
-    const mediaItem: ItemMediaItem = {
-      id,
-      name: `Sheet Drawing ${idx + 1}`,
-      path: chosenPath,
-      left: img.left,
-      top: img.top,
-      relLeftPx,
-      relTopPx,
-      width: img.width,
-      height: img.height,
-      type: 'drawing',
-      typstSnippet: `#place(top + left, dx: ${dxPt}pt, dy: ${dyPt}pt, image("${chosenPath}", width: ${widthPt}pt, height: ${heightPt}pt))`,
-      previewUrl: img.source
-    }
-    images.push(mediaItem)
-    gallery.push(mediaItem)
-  })
-
-  // 2. Charts anchored to this item
-  const charts = item.charts ?? []
-  charts.forEach((ch, idx) => {
-    if (!ch.png) return
-    const id = ch.id || `chart_${idx + 1}`
-    const scopedPath = `images/${itemPrefix}chart_${idx + 1}.png`
-    const legacyPath = `images/chart_${idx + 1}.png`
-    const chosenPath = usePrefix ? scopedPath : legacyPath
-    shadowFiles[scopedPath] = ch.png
-    shadowFiles[legacyPath] = ch.png
-    const relLeftPx = Math.round(Math.max(0, ch.position.startX - rangeLeft))
-    const relTopPx = Math.round(Math.max(0, ch.position.startY - rangeTop))
-    const widthPt = (ch.position.width * 0.75).toFixed(1)
-    const heightPt = (ch.position.height * 0.75).toFixed(1)
-    const dxPt = (relLeftPx * 0.75).toFixed(1)
-    const dyPt = (relTopPx * 0.75).toFixed(1)
-
-    const mediaItem: ItemMediaItem = {
-      id,
-      name: ch.title || `Chart ${idx + 1} (${ch.type})`,
-      path: chosenPath,
-      left: ch.position.startX,
-      top: ch.position.startY,
-      relLeftPx,
-      relTopPx,
-      width: ch.position.width,
-      height: ch.position.height,
-      type: 'chart',
-      typstSnippet: `#place(top + left, dx: ${dxPt}pt, dy: ${dyPt}pt, image("${chosenPath}", width: ${widthPt}pt, height: ${heightPt}pt))`,
-      previewUrl: ch.png
-    }
-    images.push(mediaItem)
-    gallery.push(mediaItem)
-  })
-
-  return { shadowFiles, images, gallery }
-}
-
-/** Virtual in-memory files (Base64 buffers) mapped into Typst's shadow filesystem for compilation. */
-export function itemSheetShadowFiles(
-  item: ProjectNode,
-  range?: CellRange | null,
-  options?: { scopePrefix?: boolean }
-): Record<string, string> {
-  if (item.itemEditorType === 'document') {
-    return extractDocumentMedia(item).shadowFiles
-  }
-  return extractItemMedia(item, range, options).shadowFiles
+export function itemSheetShadowFiles(item: ProjectNode): Record<string, string> {
+  return extractDocumentMedia(item).shadowFiles
 }
 
 export function stripRichFormatting(input: string): string {
@@ -476,96 +233,60 @@ export function resolveItemDescriptionRuns(
   return parseDescriptionToRuns(rawText)
 }
 
-/** Build the runtime data object (identity + signature + page setup + univer + media). */
+/** Build the document content and page settings for the print template. */
 export function buildItemSheetRenderData(
   project: EestimateProject,
   item: ProjectNode
 ): ItemSheetRenderData {
-  const shared = Boolean(item.sharedSheetId && item.itemEditorType !== 'document')
-  const owner = shared && item.sharedSheetId
-    ? findSharedOwner(project.root, item.sharedSheetId) ?? item
-    : item
-  const sheetNode = shared && item.sharedSheetId
-    ? findSharedContentSource(project.root, item.sharedSheetId) ?? item
-    : item
-  const printNode = shared && item.sharedSheetId
-    ? findSharedPrintSource(project.root, item.sharedSheetId) ?? item
-    : item
-  const qty = shared ? null : readFinalValueFromSnapshot(item)
-  const rate = shared ? null : getItemRate(project, item)
+  const qty = readFinalValueFromSnapshot(item)
+  const rate = getItemRate(project, item)
   const amount = qty != null && rate != null ? qty * rate : null
-  const signature = resolveSignatureFooter(project, owner.id)
-  const settings = resolveItemSheetDocumentSettings(project, shared ? { ...owner, print: printNode.print } : owner)
-  const config = resolveItemConfig(project, shared ? { ...owner, spreadsheet: sheetNode.spreadsheet, print: printNode.print, finalCell: undefined } : item)
+  const signature = resolveSignatureFooter(project, item.id)
+  const settings = resolveItemSheetDocumentSettings(project, item)
+  const media = extractDocumentMedia(item)
   const isDocument = item.itemEditorType === 'document' || item.kind === 'page'
-  const snapshot = isDocument ? null : createUniverWorkbookData(sheetNode)
-  const media = isDocument ? extractDocumentMedia(item) : extractItemMedia(sheetNode, config.range)
   const docData = isDocument
     ? parseDocumentToTypstData(item.documentData, item.documentPrintArea, item.documentFinal)
     : undefined
 
-  const projectDataDef = !shared && item.projectDataId
+  const projectDataDef = item.projectDataId
     ? project.projectData?.find((d) => d.id === item.projectDataId)
     : undefined
   const resolvedCode = item.itemSource === 'SOR' ? '' : item.itemCode || projectDataDef?.code || ''
   const resolvedUnit = item.unit || projectDataDef?.unit || ''
-  const resolvedDesc = shared ? '' :
-    item.itemSource === 'SOR' ? printedItemDescription(item) :
+  const resolvedDesc = item.itemSource === 'SOR' ? printedItemDescription(item) :
     projectDataDef?.description ||
     item.itemDescription ||
     nodeDisplayName(item)
 
-  const descriptionRuns = shared ? [] : resolveItemDescriptionRuns(project, item)
+  const descriptionRuns = resolveItemDescriptionRuns(project, item)
   const cleanDescription = stripRichFormatting(resolvedDesc)
 
   return {
     project: project.meta.name || project.root.name || 'Detailed Estimate',
-    item: shared ? (item.sharedSheetName || 'Shared sheet') : item.itemSource === 'SOR' ? cleanDescription : nodeDisplayName(item),
-    code: shared ? '' : resolvedCode,
-    unit: shared ? '' : resolvedUnit,
-    description: shared ? '' : cleanDescription,
-    descriptionRuns: shared ? [] : descriptionRuns,
+    item: item.itemSource === 'SOR' ? cleanDescription : nodeDisplayName(item),
+    code: resolvedCode,
+    unit: resolvedUnit,
+    description: cleanDescription,
+    descriptionRuns,
     setup: setupFromSettings(settings),
     final: {
       qty: fmtQty(qty),
       rate: rate != null ? fmtMoney(rate) : '—',
       amount: amount != null ? fmtMoney(amount) : '—',
-      unit: shared ? '' : item.unit || ''
+      unit: item.unit || ''
     },
     signature: signature?.enabled
       ? signature.rows.map((row) => ({ designation: row.designation, office: row.office }))
       : [],
-    univer: snapshot,
     document: docData,
     images: media.images,
-    gallery: media.gallery,
-    printConfig: {
-      showGridlines: isDocument ? false : (config.showGridlines ?? true),
-      repeatHeaderRows: isDocument ? 0 : (config.repeatHeaderRows ?? 0),
-      showRowColHeaders: isDocument ? false : (config.showRowColHeaders ?? false),
-      range: isDocument ? null : (config.range ?? null),
-      columnScale: isDocument ? 1 : columnScaleFor(snapshot as WorksheetSnapshotLike, config, settings)
-    }
+    gallery: media.gallery
   }
 }
 
-/**
- * The `inputs` map handed to the Typst compiler on preview/export.
- *
- * Display text is a compile-time annotation, not data: `_ee` is attached to
- * a clone here so `buildItemSheetRenderData` (and the saved snapshot behind
- * it) stays pristine while the Typst renderer consumes installed-Univer
- * display text verbatim.
- */
-export function itemSheetCompileInputs(
-  project: EestimateProject,
-  item: ProjectNode
-): Record<string, string> {
-  const data = buildItemSheetRenderData(project, item)
-  if (data.univer && typeof data.univer === 'object') {
-    data.univer = attachEeDisplayText(data.univer as EeWorkbookLike)
-  }
-  return { 'ee-data': JSON.stringify(data) }
+export function itemSheetCompileInputs(project: EestimateProject, item: ProjectNode): Record<string, string> {
+  return { 'ee-data': JSON.stringify(buildItemSheetRenderData(project, item)) }
 }
 
 /* ------------------------------------------------------------------ */
@@ -669,25 +390,12 @@ export const EE_ITEM_TABLE_PRELUDE = `// Signature rows share the same flat-cell
   }
 }
 
-${univerSheetPrelude}
-
 ${univerDocPrelude}
 `
 
-/**
- * Returns the default user-editable single-item Typst template.
- * For spreadsheet items: item.typ
- * For document items: itemdoc.typ
- */
-export function itemSheetTypstTemplate(
-  _project?: EestimateProject,
-  item?: ProjectNode
-): string {
-  if (item?.itemEditorType === 'document' || item?.kind === 'page') {
-    return defaultItemDocTemplate
-  }
-  if (item?.sharedSheetId) return defaultSharedSheetTemplate
-  return defaultItemTemplate
+/** Default Typst layout for document pages and item notes. */
+export function itemSheetTypstTemplate(_project?: EestimateProject, _item?: ProjectNode): string {
+  return defaultItemDocTemplate
 }
 
 /* ------------------------------------------------------------------ */

@@ -151,9 +151,7 @@ async function runTests() {
   )
 
   // Spreadsheet grid: values, styles, merges rebased to the range origin.
-  const sheetDetails = componentExcel.buildComponentDetailSheets([
-    {
-      kind: 'sheet',
+  const savedSheet = {
       sheetNameHint: 'Earthwork/Detail:1',
       range: { startRow: 1, startColumn: 1, endRow: 2, endColumn: 2 },
       sheet: {
@@ -184,7 +182,10 @@ async function runTests() {
           mime: 'image/png'
         }
       ]
-    },
+  }
+  const measurementGrid = detailGrid.flattenSheet(savedSheet.sheet, savedSheet.range)
+  measurementGrid.images.push(detailGrid.anchorImage(savedSheet.colWidthsPx, savedSheet.rowHeightsPx, savedSheet.images[0]))
+  const documents = componentExcel.buildComponentDetailSheets([
     {
       kind: 'document',
       sheetNameHint: 'Stone Pitching',
@@ -212,6 +213,10 @@ async function runTests() {
     },
     { kind: null, sheetNameHint: 'Template Bed' }
   ])
+  const sheetDetails = [{
+    name: detailGrid.sanitizeSheetName(savedSheet.sheetNameHint),
+    grid: measurementGrid, qtyRef: savedSheet.qtyRef, landscape: true
+  }, ...documents]
   assert.equal(sheetDetails.length, 3, 'Detail entries stay index-aligned')
   assert.equal(sheetDetails[0].name, 'Earthwork Detail 1', 'Sheet name sanitized')
   assert.equal(sheetDetails[0].qtyRef.r, 0, 'Quantity ref row passes through')

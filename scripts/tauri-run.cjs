@@ -7,7 +7,7 @@
  *
  * Usage: node scripts/tauri-run.cjs dev|build [...tauri args]
  */
-const { spawn } = require('node:child_process')
+const { execFileSync, spawn } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
@@ -21,6 +21,14 @@ const cacheRoot =
   path.join(os.homedir(), '.cache')
 const targetDir = process.env.CARGO_TARGET_DIR || path.join(cacheRoot, 'e-estimate', 'cargo-target')
 const exeName = process.platform === 'win32' ? 'e-estimate.exe' : 'e-estimate'
+
+if ((command === 'dev' || command === 'build') && process.platform === 'win32' && process.arch === 'x64') {
+  try {
+    execFileSync(process.execPath, [path.join(__dirname, 'prepare-gridcraft.cjs')], { cwd: root, stdio: 'inherit', windowsHide: true })
+  } catch {
+    process.exit(1)
+  }
+}
 
 fs.mkdirSync(targetDir, { recursive: true })
 process.env.CARGO_TARGET_DIR = targetDir

@@ -619,6 +619,14 @@ assert.equal(cawMurum.unit.toLowerCase(), 'cum')
 assert.equal(cawMurum.conversionRequired, false)
 assert.equal(cawMurum.seigniorage, 9 * 39)
 
+const zeroQty = computeSeigniorageTable(
+  project([item('zero', 'EARTH-1', 0)]),
+  [charge('SEIG_MORRAM_GRAVEL_EARTH', 'Morram', 39)],
+  [],
+  { 'EARTH-1': materialPolicy([{ seigCode: 'SEIG_MORRAM_GRAVEL_EARTH', ratio: 0.18, label: 'Morram', key: 'morram' }]) }
+)
+assert.deepEqual(zeroQty.rows[0].quantityTerms, [{ itemNodeId: 'zero', quantity: 0, factor: 0.18 }])
+
 // Fabricated hoist DATA is priced by capacity. Its reference fabricated-weight
 // basis and Plummer-block hardware must never create an inferred mineral row.
 const fabricatedHoist = item('gaw-2-11', 'IRR-GAW-2-11', 10)

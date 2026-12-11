@@ -1,9 +1,17 @@
+import { useState } from 'react'
 import { Boxes, FilePlus, FolderInput, PackagePlus, Plus } from 'lucide-react'
 import { useStore } from '../../store/useStore'
 import { memberLeadStatus, useClusterStore } from '../../store/useClusterStore'
 import type { LoadedMember } from '../../store/useClusterStore'
 import ClusterMark from '../tutorial/ClusterMark'
 import TreeNode from './TreeNode'
+import { SheetSelection } from './SheetSelection'
+import { usesGridCraftMeasurement } from '../../lib/gridcraft/scope'
+import { projectTreeIndex } from '../../lib/tree'
+import { isTauriRuntime } from '../../lib/platformApi'
+import type { EestimateProject, ProjectNode } from '../../types/project'
+
+const noPickedSheets: ReadonlySet<string> = new Set()
 
 function ClusterMemberRow({ member, depth }: { member: LoadedMember; depth: number }): JSX.Element {
   const readiness = memberLeadStatus(member)
@@ -135,14 +143,55 @@ export default function ExplorerPanel(): JSX.Element | null {
   const project = useStore((s) => s.project)
   const view = useStore((s) => s.view)
   const cluster = useClusterStore((s) => s.cluster)
+  if (view === 'cluster' && cluster) return <ClusterExplorer />
+  return project ? <ProjectExplorer key={project.id} project={project} /> : null
+}
+
+function ProjectExplorer({ project }: { project: EestimateProject }): JSX.Element {
   const openAddPage = useStore((s) => s.openAddPage)
   const addComponent = useStore((s) => s.addComponent)
-
-  if (view === 'cluster' && cluster) return <ClusterExplorer />
-  if (!project) return null
-
+  const [picked, setPicked] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const tree = projectTreeIndex(project.root)
+  function idFor(item?: ProjectNode) {
+    if (!item || !usesGridCraftMeasurement(item)) return undefined
+    return item.sharedSheetId ? tree.shared.get(item.sharedSheetId)?.[0]?.id : item.id
+  }
+  const ids = picked.length ? new Set(picked.filter((id) => idFor(tree.byId.get(id)) === id)) : noPickedSheets
+  function clear() {
+    setPicked([])
+    setError('')
+  }
+  function toggle(id: string, includeActive = false) {
+    if (busy) return
+    setError('')
+    const selected = new Set(ids)
+    const active = idFor(tree.byId.get(useStore.getState().selectedId ?? ''))
+    if (includeActive && !selected.size && active && active !== id) selected.add(active)
+    if (selected.has(id)) selected.delete(id)
+    else selected.add(id)
+    setPicked([...selected])
+  }
+  async function merge(id: string) {
+    if (busy) return
+    const sheets = new Set([...ids, id])
+    if (sheets.size === 1) {
+      setPicked([id])
+      setError('')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await useStore.getState().mergeMeasurementItems([...sheets])
+      clear()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally { setBusy(false) }
+  }
   return (
-    <>
+    <SheetSelection.Provider value={isTauriRuntime() ? { ids, busy, idFor, toggle, clear, merge } : null}>
       <div className="panel-header">
         <span className="panel-title">Explorer</span>
         <div className="panel-actions">
@@ -159,10 +208,11 @@ export default function ExplorerPanel(): JSX.Element | null {
         </div>
       </div>
       <div className="panel-body">
+        {error && <div className="explorer-merge-error" role="alert">{error}</div>}
         <div className="tree explorer-tree">
           <TreeNode node={project.root} depth={0} />
         </div>
       </div>
-    </>
+    </SheetSelection.Provider>
   )
 }

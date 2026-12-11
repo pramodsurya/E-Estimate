@@ -9,11 +9,6 @@ import { projectItemKey } from "./projectItems";
 import { parseRateAnalysisVisibility } from "./rateAnalysisVisibility";
 import { sorReference, record } from "./sorSource";
 import { sorItemDescription } from "./sorPresentation";
-import {
-  createUniverWorkbookData,
-  workbookFromRows,
-} from "./univerSpreadsheet";
-import type { IWorkbookData } from "@univerjs/core";
 export function sorPipeSource(
   saved: SorItemSelection,
 ): PipeLeadSource | undefined {
@@ -157,26 +152,6 @@ export function sorRecipe(
       ...(pipeLead ? { pipeLead } : {}),
     },
   };
-}
-export function seedSorMeasurement(node: ProjectNode): ProjectNode {
-  const saved = node.sorCatalogue;
-  if (!saved) return node;
-  return {
-    ...node,
-    spreadsheet: workbookFromRows(node, []),
-  };
-}
-export function seedSharedSorMeasurements(nodes: ProjectNode[]): ProjectNode[] {
-  const selected = nodes.filter((node) => node.sorCatalogue);
-  if (!selected.length) return nodes;
-  const owner = nodes[0],
-    snapshot = structuredClone(
-      createUniverWorkbookData(owner),
-    ) as IWorkbookData;
-  return nodes.map((node) => ({
-    ...node,
-    spreadsheet: snapshot,
-  }));
 }
 export function sorRecipeSnapshots(
   nodes: ProjectNode[],

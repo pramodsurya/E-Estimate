@@ -28,11 +28,17 @@ import {
   resolveItemSheetDocumentSettings,
   itemSheetScopeKey
 } from './itemTypst'
-import { applyDocumentSettingsToTypst } from './documentSettings'
-import { resolveComponentPrintPart } from './componentTypst'
+import { applyDocumentSettingsToTypst, parseDocumentSettingsFromTypst, type DocumentSettings } from './documentSettings'
+import {
+  componentScopeKey,
+  migrateComponentItemFlow,
+  resolveComponentDocumentSettings,
+  resolveComponentPrintPart
+} from './componentTypst'
 import { prepareBundCompileInputs } from './bund/bundCompileWorker'
 import { findNode } from '../tree'
-import { findSharedContentSource, findSharedOwner, findSharedPrintSource } from '../sharedSheet'
+import { componentGridCraftItems } from '../gridcraft/scope'
+import { sortScheduleItems } from '../itemOrder'
 import {
   dataSheetsCompileInputs,
   dataSignatureSettings,
@@ -64,6 +70,7 @@ export interface ProjectTypstPart {
   prelude: string
   inputs: Record<string, string>
   shadowFiles?: Record<string, string>
+  gridCraftItems?: ProjectNode[]
 }
 
 export interface ProjectBookCompile {
@@ -205,12 +212,10 @@ export function aliasShadowPathForIncludedPart(
   return `${prefix}${normalized}`
 }
 
-/** True when this component Typst already prints child items (avoid a second pass). */
+/** True when the component layout uses the standard item-detail renderer. */
 export function typstSourcePrintsChildItems(source: string): boolean {
-  return (
-    /#for\s+(?:\([^)]*\)|[A-Za-z_][\w-]*)\s+in\s+EE\.items\b/.test(source) ||
-    /#render-component-item\s*\(/.test(source)
-  )
+  const code = source.replace(/^[ \t]*\/\/.*$/gm, '')
+  return /\bEE\.items\b/.test(code) && /\brender-component-item\s*\(/.test(code)
 }
 
 export function buildProjectBookWrapper(
@@ -348,25 +353,95 @@ function pagePart(project: EestimateProject, node: ProjectNode): ProjectTypstPar
 }
 
 function itemPart(project: EestimateProject, node: ProjectNode): ProjectTypstPart {
-  const owner = node.sharedSheetId ? findSharedOwner(project.root, node.sharedSheetId) ?? node : node
-  const sheetNode = node.sharedSheetId
-    ? findSharedContentSource(project.root, node.sharedSheetId) ?? node
-    : node
-  const printNode = node.sharedSheetId
-    ? findSharedPrintSource(project.root, node.sharedSheetId) ?? node
-    : node
   const saved = project.printStudioDocuments?.[itemSheetScopeKey(node)]
-  const settings = resolveItemSheetDocumentSettings(project, { ...owner, print: printNode.print })
-  const source = saved ?? applyDocumentSettingsToTypst(itemSheetTypstTemplate(project, owner), settings)
+  const settings = resolveItemSheetDocumentSettings(project, node)
+  const source = saved ?? applyDocumentSettingsToTypst(itemSheetTypstTemplate(project, node), settings)
   return {
     id: itemSheetScopeKey(node),
-    label: node.sharedSheetId ? node.sharedSheetName || 'Shared sheet' : node.name,
+    label: node.name,
     kind: 'item',
     source,
     prelude: EE_ITEM_TABLE_PRELUDE,
-    inputs: itemSheetCompileInputs(project, sheetNode),
-    shadowFiles: itemSheetShadowFiles(sheetNode, printNode.print?.range ?? null)
+    inputs: itemSheetCompileInputs(project, node),
+    shadowFiles: itemSheetShadowFiles(node)
   }
+}
+
+function itemNeedsOwnSheet(
+  project: EestimateProject,
+  item: ProjectNode,
+  componentSettings: DocumentSettings
+): boolean {
+  if (
+    project.printStudioDocuments?.[itemSheetScopeKey(item)] !== undefined ||
+    project.signatureFooterOverrides?.[item.id]
+  ) return true
+
+  // Floating document drawings are positioned relative to the page.
+  if (item.itemEditorType === 'document' && Object.values(item.documentData?.drawings ?? {}).some(
+    (drawing) => drawing?.layoutType !== undefined && drawing.layoutType !== 0
+  )) return true
+
+  const pageSize = item.print?.pageSize ?? item.settings?.pageSize ?? componentSettings.pageSize
+  const orientation = item.print?.orientation ?? item.settings?.orientation ?? componentSettings.orientation
+  const margins = item.print?.margins ?? item.settings?.margins
+  return pageSize !== componentSettings.pageSize ||
+    orientation !== componentSettings.orientation ||
+    (margins !== undefined && (['top', 'right', 'bottom', 'left'] as const).some(
+      (side) => margins[side] !== componentSettings.margins[side]
+    ))
+}
+
+function resolveComponentWithItems(
+  project: EestimateProject,
+  node: ProjectNode,
+  recipes: ReturnType<typeof computeProjectPrintInputs>['recipes'],
+  rateOf: ReturnType<typeof computeProjectPrintInputs>['rateOf'],
+  options: {
+    editorSource?: string
+    extraInputs?: Record<string, string>
+    deferBundInputs?: boolean
+    excludedItemIds?: ReadonlySet<string>
+  }
+): { part: ProjectTypstPart; standaloneItems: ProjectNode[] } {
+  const source = options.editorSource ?? project.printStudioDocuments?.[componentScopeKey(node)]
+  const flowItems = !node.templateId && (source === undefined || typstSourcePrintsChildItems(source))
+  const inlineDocumentSettings = flowItems
+    ? (source === undefined ? null : parseDocumentSettingsFromTypst(source)) ??
+      resolveComponentDocumentSettings(project, node)
+    : undefined
+  const standaloneItems = node.children.filter((child) =>
+    child.kind === 'item' && child.itemEditorType === 'document' && !child.templateGenerated &&
+    !options.excludedItemIds?.has(child.id) &&
+    (!inlineDocumentSettings || itemNeedsOwnSheet(project, child, inlineDocumentSettings))
+  )
+  const resolved = resolveComponentPrintPart(project, node, recipes, rateOf, {
+    itemScope: 'direct',
+    deferBundInputs: options.deferBundInputs,
+    includeExternalItems: flowItems,
+    excludedItemIds: new Set([...options.excludedItemIds ?? [], ...standaloneItems.map((item) => item.id)])
+  })
+  return {
+    part: {
+      id: resolved.scopeKey,
+      label: resolved.label,
+      kind: 'component',
+      source: options.editorSource === undefined
+        ? resolved.source
+        : migrateComponentItemFlow(options.editorSource),
+      prelude: resolved.compilePrelude,
+      inputs: { ...resolved.compileInputs, ...options.extraInputs },
+      shadowFiles: resolved.shadowFiles
+    },
+    standaloneItems
+  }
+}
+
+function standaloneItemParts(
+  project: EestimateProject,
+  items: ProjectNode[]
+): ProjectTypstPart[] {
+  return items.map((item) => itemPart(project, item))
 }
 
 function emitComponentBranch(
@@ -378,36 +453,22 @@ function emitComponentBranch(
   emittedSharedSheets: Set<string>,
   deferBundInputs = false
 ): void {
-  const hasSubcomponents = node.children.some((child) => child.kind === 'subcomponent')
-  const resolved = resolveComponentPrintPart(project, node, recipes, rateOf, {
-    itemScope: hasSubcomponents ? 'direct' : 'all',
-    deferBundInputs,
-    includeExternalItems: false
+  const gridCraftItems = sortScheduleItems(componentGridCraftItems(node, project.root)).filter((item) => {
+    if (!item.sharedSheetId) return true
+    if (emittedSharedSheets.has(item.sharedSheetId)) return false
+    emittedSharedSheets.add(item.sharedSheetId)
+    return true
   })
-  parts.push({
-    id: resolved.scopeKey,
-    label: resolved.label,
-    kind: 'component',
-    source: resolved.source,
-    prelude: resolved.compilePrelude,
-    inputs: resolved.compileInputs,
-    shadowFiles: resolved.shadowFiles
-  })
+  const excludedItemIds = gridCraftItems.length ? new Set(gridCraftItems.map((item) => item.id)) : undefined
+  const { part, standaloneItems } = resolveComponentWithItems(project, node, recipes, rateOf, { deferBundInputs, excludedItemIds })
+  if (gridCraftItems.length) part.gridCraftItems = gridCraftItems
+  parts.push(part)
 
   for (const child of node.children) {
     if (child.kind === 'page') parts.push(pagePart(project, child))
   }
 
-  for (const child of node.children) {
-    if (child.kind !== 'item' || child.templateGenerated) continue
-    if (child.sharedSheetId) {
-      if (emittedSharedSheets.has(child.sharedSheetId)) continue
-      emittedSharedSheets.add(child.sharedSheetId)
-      parts.push(itemPart(project, child))
-    } else {
-      parts.push(itemPart(project, child))
-    }
-  }
+  parts.push(...standaloneItemParts(project, standaloneItems))
 
   for (const child of node.children) {
     if (child.kind === 'subcomponent') emitComponentBranch(project, child, recipes, rateOf, parts, emittedSharedSheets, deferBundInputs)
@@ -545,39 +606,23 @@ export function assembleProjectBookFromParts(
   }
 }
 
-/** Compile a component studio source followed by each external item's own studio source. */
+/** Compile the component and any items that require their own sheets. */
 export function assembleComponentPrintWithItems(
   project: EestimateProject,
   node: ProjectNode,
   editorSource: string,
   recipes: ReturnType<typeof computeProjectPrintInputs>['recipes'],
   rateOf: ReturnType<typeof computeProjectPrintInputs>['rateOf'],
-  extraInputs: Record<string, string> = {}
+  extraInputs: Record<string, string> = {},
+  excludedItemIds?: ReadonlySet<string>
 ): ProjectBookCompile {
-  const resolved = resolveComponentPrintPart(project, node, recipes, rateOf, {
-    itemScope: 'direct',
-    deferBundInputs: true,
-    includeExternalItems: false
+  const { part, standaloneItems } = resolveComponentWithItems(project, node, recipes, rateOf, {
+    editorSource,
+    extraInputs,
+    excludedItemIds,
+    deferBundInputs: true
   })
-  const parts: ProjectTypstPart[] = [{
-    id: resolved.scopeKey,
-    label: resolved.label,
-    kind: 'component',
-    source: editorSource,
-    prelude: resolved.compilePrelude,
-    inputs: { ...resolved.compileInputs, ...extraInputs },
-    shadowFiles: resolved.shadowFiles
-  }]
-  const emittedSharedSheets = new Set<string>()
-  for (const child of node.children) {
-    if (child.kind !== 'item' || child.templateGenerated) continue
-    if (child.sharedSheetId) {
-      if (emittedSharedSheets.has(child.sharedSheetId)) continue
-      emittedSharedSheets.add(child.sharedSheetId)
-    }
-    parts.push(itemPart(project, child))
-  }
-  return assembleProjectBookFromParts(parts, node.name, 'sequence')
+  return assembleProjectBookFromParts([part, ...standaloneItemParts(project, standaloneItems)], node.name, 'sequence')
 }
 
 export function assembleProjectBookCompile(
@@ -642,6 +687,12 @@ export async function compileProjectBookPdf(
   project: EestimateProject,
   abstractSource?: string
 ): Promise<Uint8Array> {
+  const hasMeasurements = (node: ProjectNode): boolean =>
+    componentGridCraftItems(node, project.root).length > 0 || node.children.some(hasMeasurements)
+  if (hasMeasurements(project.root)) {
+    const { compileProjectBookInParts } = await import('./projectBookPartsPdf')
+    return (await compileProjectBookInParts(project, abstractSource ?? resolvedProjectTypstSource(project), () => undefined)).bytes
+  }
   const book = await assembleProjectBookCompileWithAssets(project, abstractSource)
   if (book.parts.length === 0) throw new Error('Nothing to print.')
   const figureRefs = collectDataSheets(project, project.dashboardSnapshot?.dataDashboardEntries ?? [])

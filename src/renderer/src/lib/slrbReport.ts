@@ -5,13 +5,6 @@ import { slrbDrawingSvg } from './slrbDrawing'
 import type { ComponentDetailSheetPayload } from './excel-output/componentExcel'
 import type { GridCell } from './excel-output/detailGrid'
 
-/** The workbook needs member occurrences, whereas DATA intentionally groups
- * shared catalogue codes. Keep those two identities separate for SLRB rows. */
-export function slrbExcelItemKey(node:ProjectNode,dataKey:string):string {
-  return node.templateItemRole==='slrb' && node.templateMeasurementKey
-    ? `${dataKey}::SLRB:${node.templateOwnerId}:${node.templateMeasurementKey}` : dataKey
-}
-
 export function slrbReportData(project:EestimateProject,node:ProjectNode) {
   const model=buildSlrbOutputModel(project.root,node)
   return {name:node.name,version:model.version,reference:node.slrb?.reference??'',source_status:node.slrb?.sourceStatus??'unknown',

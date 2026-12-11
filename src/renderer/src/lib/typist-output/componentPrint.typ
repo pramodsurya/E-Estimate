@@ -4,7 +4,7 @@
 
 #let render-component-abstract(abstract-rows, total: none, total-label: "Component Total") = {
   if abstract-rows == none or abstract-rows.len() == 0 {
-    return text(fill: luma(120), italic: true)[No items in abstract.]
+    return text(fill: luma(120), style: "italic")[No items in abstract.]
   }
 
   table(
@@ -80,18 +80,7 @@
 
   #v(8pt)
 
-  #let editor = item.at("editorType", default: "spreadsheet")
-  #if editor == "document" [
+  #if item.at("editorType", default: "") == "document" [
     #render-univer-doc(item.at("document", default: (:)))
-  ] else [
-    #let print-cfg = item.at("printConfig", default: (:))
-    #render-univer-sheet(
-      item.at("univer", default: (:)),
-      repeat-header-rows: print-cfg.at("repeatHeaderRows", default: 0),
-      show-gridlines: print-cfg.at("showGridlines", default: true),
-      range-override: print-cfg.at("range", default: none),
-      images: item.at("images", default: none),
-      column-scale: print-cfg.at("columnScale", default: 1)
-    )
   ]
 ]

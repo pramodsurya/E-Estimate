@@ -13,7 +13,6 @@ use std::collections::HashMap;
 
 const LEAD_MONEY_FMT: &str = "#,##0.00;[Red]-#,##0.00";
 const LEAD_KM_FMT: &str = "#,##0.00";
-const LEAD_QTY_FMT: &str = "#,##0.000";
 const LEAD_SPAN: u16 = 7;
 
 struct LeadCell {
@@ -381,37 +380,12 @@ fn lead_display(v: &Option<serde_json::Value>, missing: &str) -> String {
 pub fn generate_excel_lead_workbook(payload: &LeadPayload, req: &ExcelCompileRequest) -> Result<Vec<u8>, XlsxError> {
     let mut workbook = Workbook::new();
     let ws = workbook.add_worksheet();
-    write_excel_lead_sheet(ws, payload, "Lead Statement", &HashMap::new())?;
+    write_excel_lead_sheet(ws, payload, "Lead Statement")?;
     super::print_settings::save_with_print_settings(workbook, req)
 }
 
 fn excel_sheet_ref(name: &str) -> String {
     format!("'{}'", name.replace('\'', "''"))
-}
-
-fn weighted_rate_formula(
-    distance_ref: &str,
-    curve: &LeadWeightedRateCurvePayload,
-) -> Option<String> {
-    let h100 = curve.head_100m?;
-    let h150 = curve.head_150m?;
-    let u1 = curve.upto_1km?;
-    let u2 = curve.upto_2km?;
-    let u3 = curve.upto_3km?;
-    let u4 = curve.upto_4km?;
-    let u5 = curve.upto_5km?;
-    let per = curve.per_km_5_to_30?;
-    let beyond = curve.per_km_beyond_30?;
-    let charged = if curve.continuous_beyond_5km {
-        format!("IF({distance_ref}>5,{distance_ref},CEILING({distance_ref},1))")
-    } else {
-        format!("CEILING({distance_ref},1)")
-    };
-    Some(format!(
-        "=ROUND(IF({d}<=0.05,0,IF({d}<=0.1,{h100},IF({d}<=0.15,{h150},IF({c}<=1,{u1},IF({c}<=2,{u2},IF({c}<=3,{u3},IF({c}<=4,{u4},IF({c}<=5,{u5},{u5}+MIN({c}-5,25)*{per}+MAX({c}-30,0)*{beyond}))))))))),2)",
-        d = distance_ref,
-        c = charged
-    ))
 }
 
 /// Write the established Lead Statement template into an existing worksheet
@@ -420,10 +394,8 @@ pub(crate) fn write_excel_lead_sheet(
     ws: &mut Worksheet,
     payload: &LeadPayload,
     sheet_name: &str,
-    project_weights: &HashMap<String, Vec<String>>,
 ) -> Result<HashMap<String, String>, XlsxError> {
     let mut rate_refs = HashMap::new();
-    let mut summary_rows = HashMap::new();
     ws.set_name(sheet_name)?;
     ws.set_landscape();
     ws.set_print_fit_to_pages(1, 0);
@@ -562,7 +534,8 @@ pub(crate) fn write_excel_lead_sheet(
         let rate_row = r;
         r = lead_body_row(ws, r, &cells, i % 2 == 1)?;
         if !item.key.trim().is_empty() {
-            summary_rows.insert(item.key.clone(), rate_row);
+            // Use the adopted rate from the Lead calculation, including handling
+            // and lift, as the editable price input for DATA.
             rate_refs.insert(
                 item.key.clone(),
                 format!("{}!$G${}", excel_sheet_ref(sheet_name), rate_row + 1),
@@ -700,50 +673,25 @@ pub(crate) fn write_excel_lead_sheet(
                         ws.write_string_with_format(r, 3, "\u{2014}", &right_fmt)?;
                     }
                 }
-                if let Some(weight_refs) = project_weights.get(&entry.key) {
-                    ws.write_formula_with_format(
-                        r,
-                        5,
-                        format!("=SUM({})", weight_refs.join(",")).as_str(),
-                        &right_fmt.clone().set_num_format(LEAD_QTY_FMT),
-                    )?;
-                } else if project_weights.is_empty() {
-                    let qty = format!("{} {}", entry.quantity_text, entry.unit);
-                    ws.write_string_with_format(r, 5, &qty, &right_fmt)?;
-                } else {
-                    return Err(XlsxError::CustomError(format!(
-                        "weighted Lead source '{}' has no Seigniorage weight cells",
-                        entry.name
-                    )));
-                }
+                let qty = format!("{} {}", entry.quantity_text, entry.unit);
+                ws.write_string_with_format(r, 5, &qty, &right_fmt)?;
                 ws.merge_range(r, 6, r, LEAD_SPAN, "", &right_fmt)?;
-                if project_weights.contains_key(&entry.key) {
-                    ws.write_formula_with_format(
-                        r,
-                        6,
-                        format!("=D{}*F{}", r + 1, r + 1).as_str(),
-                        &right_fmt.clone().set_num_format(LEAD_MONEY_FMT),
-                    )?;
-                } else {
-                    match json_opt_f64(&entry.product) {
-                        Some(n) if n.is_finite() => {
-                            ws.write_number_with_format(
-                                r,
-                                6,
-                                n,
-                                &right_fmt.clone().set_num_format(LEAD_MONEY_FMT),
-                            )?;
-                        }
-                        _ => {
-                            ws.write_string_with_format(r, 6, "\u{2014}", &right_fmt)?;
-                        }
+                match json_opt_f64(&entry.product) {
+                    Some(n) if n.is_finite() => {
+                        ws.write_number_with_format(
+                            r,
+                            6,
+                            n,
+                            &right_fmt.clone().set_num_format(LEAD_MONEY_FMT),
+                        )?;
+                    }
+                    _ => {
+                        ws.write_string_with_format(r, 6, "\u{2014}", &right_fmt)?;
                     }
                 }
                 ws.set_row_height(r, 18.0)?;
                 r += 1;
             }
-            let entry_start = r - weighted.entries.len() as u32;
-            let entry_end = r.saturating_sub(1);
             let merge_border = Format::new().set_border(FormatBorder::Thin);
             ws.merge_range(r, 0, r, 4, "", &merge_border)?;
             ws.merge_range(r, 5, r, LEAD_SPAN, "", &merge_border)?;
@@ -777,68 +725,6 @@ pub(crate) fn write_excel_lead_sheet(
                     .set_text_wrap()
                     .set_border(FormatBorder::Thin),
             )?;
-            if !project_weights.is_empty() && !weighted.entries.is_empty() {
-                let weighted_avg_formula = format!(
-                    "=IF(SUM(F{}:F{})=0,0,SUM(G{}:G{})/SUM(F{}:F{}))",
-                    entry_start + 1,
-                    entry_end + 1,
-                    entry_start + 1,
-                    entry_end + 1,
-                    entry_start + 1,
-                    entry_end + 1
-                );
-                ws.write_formula_with_format(
-                    r,
-                    5,
-                    weighted_avg_formula.as_str(),
-                    &Format::new()
-                        .set_font_name("Calibri")
-                        .set_font_size(10.0)
-                        .set_bold()
-                        .set_background_color(total_fill)
-                        .set_num_format(LEAD_KM_FMT)
-                        .set_align(FormatAlign::Right)
-                        .set_border(FormatBorder::Thin),
-                )?;
-                if let Some(summary_row) = summary_rows.get(&material.key) {
-                    let distance_ref = format!("{}!$F${}", excel_sheet_ref(sheet_name), r + 1);
-                    ws.write_formula_with_format(
-                        *summary_row,
-                        4,
-                        format!("={distance_ref}").as_str(),
-                        &Format::new()
-                            .set_font_name("Calibri")
-                            .set_font_size(10.0)
-                            .set_num_format(LEAD_KM_FMT)
-                            .set_align(FormatAlign::Right)
-                            .set_border(FormatBorder::Thin),
-                    )?;
-                    let curve = material.weighted_rate_curve.as_ref().ok_or_else(|| {
-                        XlsxError::CustomError(format!(
-                            "weighted Lead '{}' has no synced rate curve for Project Excel",
-                            material.name
-                        ))
-                    })?;
-                    let formula = weighted_rate_formula(&distance_ref, curve).ok_or_else(|| {
-                        XlsxError::CustomError(format!(
-                            "weighted Lead '{}' has an incomplete synced rate curve",
-                            material.name
-                        ))
-                    })?;
-                    ws.write_formula_with_format(
-                        *summary_row,
-                        6,
-                        formula.as_str(),
-                        &Format::new()
-                            .set_font_name("Calibri")
-                            .set_font_size(10.0)
-                            .set_bold()
-                            .set_num_format(LEAD_MONEY_FMT)
-                            .set_align(FormatAlign::Right)
-                            .set_border(FormatBorder::Thin),
-                    )?;
-                }
-            }
             // Wrapped across cols A:E (6+42+38+12+12) and F:H (10+16+10).
             ws.set_row_height(
                 r,

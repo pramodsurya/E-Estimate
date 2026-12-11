@@ -1,0 +1,708 @@
+diff --git a/apps/gridcraft-web/src/host.rs b/apps/gridcraft-web/src/host.rs
+--- a/apps/gridcraft-web/src/host.rs
++++ b/apps/gridcraft-web/src/host.rs
+@@ -23,7 +23,7 @@
+ //! exports are handed to the page rather than downloaded, and `?author=` names the user for new
+ //! notes and comments.
+
+-use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
+ use std::rc::Rc;
+
+ use craft_web_host::web::{FileData, Host, Message};
+@@ -49,6 +49,7 @@
+     save_target: Rc<SaveTarget>,
+     /// Names of the files handed to the host since the last frame.
+     saved: Rc<RefCell<Vec<String>>>,
++    print_document: Rc<Cell<Option<u64>>>,
+ }
+
+ impl Bridge {
+@@ -68,7 +69,7 @@
+             }
+             Mode::Page => SaveTarget::Page(canvas.clone()),
+         };
+-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() })
++        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() , print_document: Rc::default() })
+     }
+
+     /// Send saved and exported files to the host instead of downloading them, and hear files
+@@ -106,6 +107,19 @@
+         let saved = std::mem::take(&mut *self.saved.borrow_mut());
+         sync_saved(&saved, app);
+         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
++        // Normal measurement editing has no dependency on a typeset print heading.
++        if app.measurement_editor {
++            let doc = app.session.active().filter(|d| d.wb.active().is_some_and(|s| s.view.as_str() == "pageBreakPreview")).map(|d| d.uid);
++            if self.print_document.replace(doc) != doc
++                && let Some(uid) = doc
++                && let SaveTarget::Parent { parent, origin } = self.save_target.as_ref()
++            {
++                let payload = js_sys::Object::new();
++                let _ = js_sys::Reflect::set(&payload, &"type".into(), &"gridcraft:pageBreakPreview".into());
++                let _ = js_sys::Reflect::set(&payload, &"document".into(), &JsValue::from_f64(uid as f64));
++                let _ = parent.post_message(&payload, origin);
++            }
++        }
+     }
+
+     fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+diff --git a/apps/gridcraft-web/src/main.rs b/apps/gridcraft-web/src/main.rs
+index a321bb9..06fcd66 100644
+--- a/apps/gridcraft-web/src/main.rs
++++ b/apps/gridcraft-web/src/main.rs
+@@ -34,6 +34,18 @@ mod prefs;
+ #[cfg(target_arch = "wasm32")]
+ mod web;
+
++#[cfg(target_arch = "wasm32")]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn stage_measurement(bytes: Vec<u8>) {
++    gridcraft_ui_egui::host_measurement::stage(bytes);
++}
++
++#[cfg(target_arch = "wasm32")]
++#[wasm_bindgen::prelude::wasm_bindgen]
++pub fn take_measurement() -> Vec<u8> {
++    gridcraft_ui_egui::host_measurement::take()
++}
++
+ #[cfg(target_arch = "wasm32")]
+ fn main() {
+     web::start();
+diff --git a/apps/gridcraft-web/src/web.rs b/apps/gridcraft-web/src/web.rs
+index 428772f..ae8f526 100644
+--- a/apps/gridcraft-web/src/web.rs
++++ b/apps/gridcraft-web/src/web.rs
+@@ -64,6 +64,7 @@ pub fn start() {
+                         bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
+                     }
+                     let mut app = SheetApp::new(session, services);
++                    app.measurement_editor = app_bridge.is_some() && query_param("editor").as_deref() == Some("measurements");
+                     app.ui.system_theme = true;
+                     // `?chrome=none|notitlebar|nofiletab`: a host that embeds the sheet in its own window and owns the files
+                     // can leave the title bar and/or the File tab undrawn (`Chrome`, #1877). An unknown value keeps
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index 1887b06..30948e0 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -57,7 +57,18 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
+         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
+         return ok();
+     };
+-    let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
++    open_from_bytes(s, p, name, &bytes)
++}
++
++/// Open bytes already supplied by the host without recording the entire XLSX in a command.
++impl Session {
++    pub fn open_host_workbook(&mut self, name: &str, bytes: &[u8]) -> Result<Json> {
++        open_from_bytes(self, &Json::Null, name.to_string(), bytes)
++    }
++}
++
++fn open_from_bytes(s: &mut Session, p: &Json, name: String, bytes: &[u8]) -> Result<Json> {
++    let encrypted = gridcraft_xlsx::sniff(bytes) == gridcraft_xlsx::Format::Encrypted;
+     let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
+     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
+     let mut read_only = false;
+diff --git a/crates/engine/src/cmd/print/layout.rs b/crates/engine/src/cmd/print/layout.rs
+index 30bf584..a2f3ba6 100644
+--- a/crates/engine/src/cmd/print/layout.rs
++++ b/crates/engine/src/cmd/print/layout.rs
+@@ -27,6 +27,8 @@ pub struct SheetLayout {
+     /// Left, right, top, bottom, header, footer margins in points.
+     pub margins: [f32; 6],
+     pub scale: f32,
++    /// Points occupied by a host-drawn master block in the first row band.
++    pub first_page_inset_pt: f32,
+     pub area: RangeRef,
+     pub row_bands: Vec<(u32, u32)>,
+     pub col_bands: Vec<(u32, u32)>,
+@@ -73,6 +75,8 @@ pub struct PrintOptions {
+     /// Areas of the active sheet to print instead of its print area, in order (Print Selection).
+     pub ranges: Vec<RangeRef>,
+     pub fit_to_page: Option<bool>,
++    /// Transient host preview geometry; the workbook and print settings stay unchanged.
++    pub first_page_inset_pt: f32,
+ }
+
+ impl PrintOptions {
+@@ -88,7 +92,7 @@ impl PrintOptions {
+                 ranges.push(RangeRef::parse(split_sheet(part.trim()).1.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?);
+             }
+         }
+-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage") })
++        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), ..PrintOptions::default() })
+     }
+ }
+
+@@ -234,6 +238,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
+         page_w: pw,
+         page_h: ph,
+         margins,
++        first_page_inset_pt: opts.first_page_inset_pt.max(0.0).min((ph - margins[2] - margins[3] - 72.0).max(0.0)),
+         scale: (st.scale.clamp(10, 400) as f32) / 100.0,
+         area,
+         row_bands: vec![],
+@@ -260,7 +265,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
+             };
+             let (aw, ah) = lay.avail();
+             let sw = if fw > 0 { aw * fw as f32 / (total_w * PX_TO_PT).max(1.0) } else { f32::INFINITY };
+-            let sh_ = if fh > 0 { ah * fh as f32 / (total_h * PX_TO_PT).max(1.0) } else { f32::INFINITY };
++            let sh_ = if fh > 0 { (ah * fh as f32 - lay.first_page_inset_pt) / (total_h * PX_TO_PT).max(1.0) } else { f32::INFINITY };
+             lay.scale = sw.min(sh_).min(1.0).clamp(0.1, 1.0);
+             for _ in 0..40 {
+                 paginate(&mut lay, false);
+@@ -325,7 +330,11 @@ pub(crate) fn split_bands(sh: &Sheet, lay: &SheetLayout, cap: usize) -> (Bands,
+         }
+     };
+     let area = lay.area;
+-    let rows = bands(area.start.row, area.end.row, |r| sh.row_height(r), |start| (ah - lay.heading_h - title_h(start)).max(1.0), &rb, cap);
++    let row_room = |start| {
++        let inset = if start == area.start.row { lay.first_page_inset_pt / k } else { 0.0 };
++        (ah - inset - lay.heading_h - title_h(start)).max(1.0)
++    };
++    let rows = bands(area.start.row, area.end.row, |r| sh.row_height(r), row_room, &rb, cap);
+     let cols = bands(area.start.col, area.end.col, |c| sh.col_width(c), |start| (aw - lay.heading_w - title_w(start)).max(1.0), &cb, cap);
+     (rows, cols)
+ }
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index e5480eb..d8231c7 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -32,6 +32,8 @@ impl SheetApp {
+             session,
+             ui: UiState::default(),
+             chrome: Chrome::default(),
++            measurement_editor: false,
++            measurement_page_layout: false,
+             views: HashMap::new(),
+             editor: None,
+             text_box_editor: None,
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 68694b0..37f353c 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -17,6 +17,9 @@ impl SheetApp {
+     }
+ 
+     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
++        if self.measurement_editor && (matches!(id, "file.print" | "file.printPreview") || (id == "view.pageLayout" && !self.measurement_page_layout)) {
++            return Err(format!("{id} is not available right now"));
++        }
+         let switches_window = id.starts_with("window.")
+             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
+             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
+@@ -118,6 +121,23 @@ impl SheetApp {
+     }
+ 
+     pub fn run_or_alert(&mut self, id: &str, params: Json) {
++        // The host applies page setup directly. Keyboard and menu actions share this guard.
++        if self.measurement_editor
++            && matches!(
++                id,
++                "pageLayout.pageSetup"
++                    | "pageLayout.margins"
++                    | "pageLayout.orientation"
++                    | "pageLayout.size"
++                    | "pageLayout.printArea"
++                    | "pageLayout.breaks"
++                    | "pageLayout.printTitles"
++                    | "pageLayout.printHeadings"
++                    | "file.print"
++            )
++        {
++            return;
++        }
+         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
+         if id == "file.print" {
+             if self.services.print_native.is_some() {
+@@ -416,6 +436,9 @@ impl SheetApp {
+     }
+ 
+     pub fn open_dialog(&mut self, name: &str, params: Json) {
++        if self.measurement_editor && matches!(name, "pageSetup" | "headerFooter") {
++            return;
++        }
+         if let Err(e) = self.commit_text_box_edit() {
+             self.message = Some(("Text Box".into(), clean_error(&e)));
+             return;
+@@ -504,7 +527,7 @@ impl SheetApp {
+     /// Opens the File tab's Backstage view on `page`, committing a cell still being edited first
+     /// (File actions work on the whole workbook). A draft that can't be committed keeps the sheet.
+     pub fn open_backstage(&mut self, page: backstage::Page) {
+-        if !self.chrome.file_tab {
++        if !self.chrome.file_tab || (self.measurement_editor && page == backstage::Page::Print) {
+             return;
+         }
+         if !self.commit_edit(0, 0, false, false) {
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 0148442..897698e 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -217,6 +217,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+                 save(app, &mut out);
+             }
+             for page in [Page::SaveAs, Page::Print, Page::Export] {
++                if app.measurement_editor && page == Page::Print {
++                    continue;
++                }
+                 if nav_item(ui, page.icon(), lang.tr(page.label()), bs.page == page, nav_text, nav_sel).clicked() {
+                     out.page = Some(page);
+                 }
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index e882a98..cc03fd8 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -146,6 +146,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
+         "window": [r.width(), r.height()],
+         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
+         "scroll": [v.scroll.x, v.scroll.y],
++        "printLayout": crate::host_print::layout_state(app),
+         "editor": app.editor.as_ref().map(|e| editor_json(app, e)),
+         "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})),
+         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
+@@ -307,6 +308,17 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
+         "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
+         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
+         "ui.inspect" => ok(inspect(app, ctx)),
++        #[cfg(target_arch = "wasm32")]
++        "measurement.open" | "measurement.state" | "measurement.snapshot" if app.measurement_editor => {
++            wrap(crate::host_measurement::handle(app, method, p))
++        }
++        "measurement.pageLayout" if app.measurement_editor => {
++            let enabled = p.get("enabled").and_then(Json::as_bool).unwrap_or(false);
++            let changed = app.measurement_page_layout != enabled;
++            app.measurement_page_layout = enabled;
++            ok(json!({"changed": changed}))
++        }
++        "ui.firstPageInset" => wrap(crate::host_print::set_first_page_inset(app, p)),
+         "ui.ribbon" => {
+             app.ui.ribbon_tab = s("tab").unwrap_or("Home").to_string();
+             app.ui.ribbon_collapsed = false;
+diff --git a/crates/ui-egui/src/grid.rs b/crates/ui-egui/src/grid.rs
+index ee1413e..0a2a1c4 100644
+--- a/crates/ui-egui/src/grid.rs
++++ b/crates/ui-egui/src/grid.rs
+@@ -378,6 +378,7 @@ pub struct GridState {
+     pub quick_analysis: crate::quick_analysis::State,
+     /// Page Layout view pagination, cached per (doc uid, revision, sheet, rows, columns).
+     pub paper: Option<crate::paper_view::PaperCache>,
++    pub(crate) host_print_inset: Option<crate::host_print::FirstPageInset>,
+     /// Header or footer being edited in place (Page Layout view).
+     pub hf_edit: Option<crate::paper_view::HfEdit>,
+     /// A page margin being dragged on a ruler (Page Layout view); committed on release.
+diff --git a/crates/ui-egui/src/grid/show.rs b/crates/ui-egui/src/grid/show.rs
+index e1c5227..d7fdd1f 100644
+--- a/crates/ui-egui/src/grid/show.rs
++++ b/crates/ui-egui/src/grid/show.rs
+@@ -63,7 +63,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
+     let place = (d.uid, si);
+     let mut view = app.view();
+     // Page Layout view: pages on a desk, rulers above and left of the headings.
+-    let paper = sh.view == gridcraft_engine::model::SheetViewMode::PageLayout;
++    let paper = (!app.measurement_editor || app.measurement_page_layout) && sh.view == gridcraft_engine::model::SheetViewMode::PageLayout;
+     let ruler = if paper && !app.session.hide_ruler { crate::paper_view::RULER } else { 0.0 };
+     // Right-to-left sheets carry the vertical ruler on the right, beside the row headings.
+     let grid_rect = if rtl {
+@@ -828,17 +828,16 @@ fn paint_pages(app: &mut SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
+     let Some(d) = app.session.active() else { return };
+     let key = (d.uid, d.revision, d.wb.active_sheet());
+     if app.grid.pages.as_ref().is_none_or(|(k, _)| *k != key) {
+-        let pages: Vec<(RangeRef, u32)> = app
+-            .session
+-            .run("file.printPreview", json!({}))
+-            .ok()
+-            .and_then(|v| {
+-                v["pageList"].as_array().map(|a| {
+-                    a.iter()
+-                        .filter(|pg| pg["sheet"].as_str() == Some(sh.name.as_str()))
+-                        .filter_map(|pg| Some((RangeRef::parse(pg["range"].as_str()?)?, pg["page"].as_u64()? as u32)))
+-                        .collect()
+-                })
++        use gridcraft_engine::cmd::print::{PrintOptions, layout_sheet};
++        use gridcraft_engine::core::CellRef;
++        let options = PrintOptions { first_page_inset_pt: crate::host_print::first_page_inset(app, sh), ..PrintOptions::default() };
++        let pages = layout_sheet(&d.wb, key.2, &options, None)
++            .map(|layout| {
++                layout.pages.iter().enumerate().map(|(n, &(row, col))| {
++                    let (r0, r1) = layout.row_bands[row];
++                    let (c0, c1) = layout.col_bands[col];
++                    (RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)), n as u32 + 1)
++                }).collect()
+             })
+             .unwrap_or_default();
+         app.grid.pages = Some((key, pages));
+diff --git a/crates/ui-egui/src/host_measurement.rs b/crates/ui-egui/src/host_measurement.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/ui-egui/src/host_measurement.rs
+@@ -0,0 +1,80 @@
++//! Binary workbook exchange for the E-Estimate measurement editor.
++use std::cell::RefCell;
++use serde_json::{Value, json};
++use crate::SheetApp;
++
++thread_local! {
++    static INPUT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
++    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
++}
++
++pub fn stage(bytes: Vec<u8>) {
++    INPUT.with(|slot| slot.replace(Some(bytes)));
++}
++
++pub fn take() -> Vec<u8> {
++    OUTPUT.with(|slot| slot.take())
++}
++
++pub(crate) fn handle(app: &mut SheetApp, method: &str, p: &Value) -> Result<Value, String> {
++    if method == "measurement.open" {
++        // The host flushes the outgoing item before changing the selection. Construct the
++        // incoming document first so an invalid file cannot destroy the previous workbook.
++        let opened = if p["blank"].as_bool() == Some(true) {
++            app.session.new_workbook();
++            app.run("sheet.rename", json!({"name":"Measurements"}))?;
++            app.run("home.columnWidth", json!({"cols":"A:E","width":128}))?;
++            app.run("pageLayout.pageSetup", json!({"gridlines":true}))?;
++            Value::Null
++        } else {
++            let bytes = INPUT.with(|slot| slot.take()).ok_or("Missing measurement workbook bytes.")?;
++            app.session.open_host_workbook("Measurements.xlsx", &bytes).map_err(|e| e.to_string())?
++        };
++        let active = app.session.active().ok_or("No measurement workbook.")?.uid;
++        for index in (0..app.session.documents().len()).rev() {
++            if app.session.documents()[index].uid != active {
++                app.session.close_document(index);
++            }
++        }
++        app.dialog = None;
++        app.message = None;
++        app.after_engine();
++        app.after_open(None, &opened);
++        return Ok(json!({"document":active}));
++    }
++
++    let doc = app.session.active().ok_or("The measurement workbook was closed.")?;
++    if p["document"].as_u64() != Some(doc.uid) {
++        return Err("Return to the selected measurement workbook to save its edits.".into());
++    }
++    if method == "measurement.state" {
++        if p["commit"].as_bool() == Some(true) {
++            app.settle_drafts()?;
++        }
++        let d = app.session.active_mut().ok_or("The measurement workbook was closed.")?;
++        // A fresh import opens in the host's preferred view. Future edits must send a dirty transition.
++        if p["baseline"].as_bool() == Some(true) {
++            d.saved = d.wb.clone();
++        }
++        return Ok(json!({"editing":app.editor.is_some() || app.text_box_editor.is_some(), "dirty":d.is_dirty(), "revision":d.revision}));
++    }
++
++    // A single control request reads all final quantities and serializes the very same
++    // workbook before another frame can accept input. Return binary through wasm-bindgen.
++    let sheet = p["sheet"].as_str().ok_or("Missing measurement sheet.")?;
++    let cells = p["cells"].as_array().ok_or("Missing final cells.")?;
++    if !cells.is_empty() && doc.wb.calc.mode != gridcraft_engine::model::CalcMode::Automatic {
++        app.session.run("formulas.calculateNow", json!({}))?;
++    }
++    let mut values = Vec::with_capacity(cells.len());
++    for cell in cells {
++        let read = app.session.run("sheet.read", json!({"sheet":sheet,"range":cell}))?;
++        values.push(read["values"][0][0].clone());
++    }
++    app.store_view_state();
++    let doc = app.session.active_mut().ok_or("The measurement workbook was closed.")?;
++    let bytes = gridcraft_engine::io::save_bytes(&doc.wb, "Measurements.xlsx").map_err(|e| e.to_string())?;
++    OUTPUT.with(|slot| slot.replace(bytes));
++    doc.saved = doc.wb.clone();
++    Ok(json!({"values":values,"revision":doc.revision}))
++}
+diff --git a/crates/ui-egui/src/host_print.rs b/crates/ui-egui/src/host_print.rs
+new file mode 100644
+index 0000000..76a5397
+--- /dev/null
++++ b/crates/ui-egui/src/host_print.rs
+@@ -0,0 +1,83 @@
++//! The item's description consumes part of the first printed page.
++use gridcraft_engine::model::{Sheet, SheetViewMode};
++use serde_json::{Value, json};
++
++use crate::SheetApp;
++
++pub(crate) struct FirstPageInset {
++    document: u64,
++    sheet: u64,
++    height_pt: f32,
++}
++
++pub(crate) fn first_page_inset(app: &SheetApp, sheet: &Sheet) -> f32 {
++    let Some(doc) = app.session.active() else {
++        return 0.0;
++    };
++    app.grid
++        .host_print_inset
++        .as_ref()
++        .filter(|inset| inset.document == doc.uid && inset.sheet == sheet.uid.get())
++        .map_or(0.0, |inset| inset.height_pt)
++}
++
++pub(crate) fn set_first_page_inset(app: &mut SheetApp, params: &Value) -> Result<Value, String> {
++    if !app.measurement_editor {
++        return Err("the first-page inset is available in the measurement editor".into());
++    }
++    let height_pt = params
++        .get("heightPt")
++        .and_then(Value::as_f64)
++        .map(|height| height as f32)
++        .filter(|height| height.is_finite() && *height >= 0.0)
++        .ok_or("expected a finite, nonnegative first-page inset in points")?;
++    let doc = app.session.active().ok_or("no active workbook")?;
++    let name = params
++        .get("sheet")
++        .and_then(Value::as_str)
++        .ok_or("expected a measurement sheet name")?;
++    let sheet = doc
++        .wb
++        .sheets
++        .iter()
++        .find(|sheet| sheet.name == name)
++        .ok_or("no measurement sheet")?;
++    app.grid.host_print_inset = Some(FirstPageInset {
++        document: doc.uid,
++        sheet: sheet.uid.get(),
++        height_pt,
++    });
++    app.grid.pages = None;
++    Ok(json!({ "heightPt": height_pt }))
++}
++
++pub(crate) fn layout_state(app: &SheetApp) -> Value {
++    if !app.measurement_editor {
++        return Value::Null;
++    }
++    let Some(doc) = app.session.active() else {
++        return Value::Null;
++    };
++    let Some(sheet) = doc.wb.active() else {
++        return Value::Null;
++    };
++    let key = (doc.uid, doc.revision, doc.wb.active_sheet());
++    let pages = app
++        .grid
++        .pages
++        .as_ref()
++        .filter(|(cached, _)| sheet.view == SheetViewMode::PageBreakPreview && *cached == key);
++    let ranges = pages.map(|(_, pages)| {
++        pages
++            .iter()
++            .take(2)
++            .map(|(range, _)| range.a1())
++            .collect::<Vec<_>>()
++    });
++    json!({
++        "view": sheet.view.as_str(),
++        "heightPt": first_page_inset(app, sheet),
++        "pageRanges": ranges,
++        "pageCount": pages.map(|(_, pages)| pages.len())
++    })
++}
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index cee822b..ae84ecf 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -43,6 +43,9 @@ pub mod frame;
+ pub mod framework;
+ pub mod function_library;
+ pub mod grid;
++mod host_print;
++#[cfg(target_arch = "wasm32")]
++pub mod host_measurement;
+ pub mod i18n;
+ pub mod icons;
+ pub mod keymap;
+@@ -247,6 +250,9 @@ pub struct SheetApp {
+     pub ui: UiState,
+     /// The window chrome to draw (see [`Chrome`]).
+     pub chrome: Chrome,
++    /// The host owns print settings and preview in the measurement editor.
++    pub measurement_editor: bool,
++    pub measurement_page_layout: bool,
+     /// Scroll position per (window id, sheet uid): each sheet keeps its own when sheets are
+     /// inserted, deleted or moved.
+     pub views: HashMap<(u64, u64), SheetView>,
+diff --git a/crates/ui-egui/src/ribbon/insert.rs b/crates/ui-egui/src/ribbon/insert.rs
+index d1f21af..7822334 100644
+--- a/crates/ui-egui/src/ribbon/insert.rs
++++ b/crates/ui-egui/src/ribbon/insert.rs
+@@ -216,11 +216,13 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
+     anchor_keytip(app, ui, &wa, &["insert.wordArt"]);
+     // Menu invocation shows the style gallery; the command itself never opens a dialog.
+     egui::Popup::menu(&wa).show(|ui| crate::wordart::gallery(app, ui));
+-    let __k = big_button(ui, Icon::PageLayout, "Header &\nFooter", "Header & Footer", false);
+-    control_keytip(app, ui, &__k, "dialog:headerFooter");
+-    if __k.clicked() {
+-        // As in Excel: Page Layout view, editing the header in place (the dialog is under Page Setup).
+-        crate::paper_view::start_editing(app);
++    if !app.measurement_editor {
++        let __k = big_button(ui, Icon::PageLayout, "Header &\nFooter", "Header & Footer", false);
++        control_keytip(app, ui, &__k, "dialog:headerFooter");
++        if __k.clicked() {
++            // As in Excel: Page Layout view, editing the header in place (the dialog is under Page Setup).
++            crate::paper_view::start_editing(app);
++        }
+     }
+     // Symbols: Equation, then Symbol.
+     sep(ui);
+diff --git a/crates/ui-egui/src/ribbon/page_layout.rs b/crates/ui-egui/src/ribbon/page_layout.rs
+index c0f5230..78301f8 100644
+--- a/crates/ui-egui/src/ribbon/page_layout.rs
++++ b/crates/ui-egui/src/ribbon/page_layout.rs
+@@ -18,6 +18,64 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
+         }
+     });
+     sep(ui);
++    if !app.measurement_editor {
++        page_setup(app, ui);
++        sep(ui);
++    }
++    let sh = app
++        .session
++        .active()
++        .and_then(|d| d.wb.active().map(|s| (s.show_gridlines, s.show_headings, s.print.gridlines, s.print.headings)))
++        .unwrap_or((true, true, false, false));
++    // These two checkboxes mean the screen view vs. the printed page. English shows "View" (as in
++    // Excel), but the key is distinct from the "View" tab so languages can word them apart.
++    let screen = app.ui.language.tr("Sheet Options|View");
++    let print = app.ui.language.tr("Print");
++    let allow_print_headings = !app.measurement_editor;
++    ui.vertical(|ui| {
++        ui.label(egui::RichText::new(app.ui.language.tr("Gridlines")).strong().small());
++        let mut v = sh.0;
++        let resp = ui.checkbox(&mut v, screen);
++        control_keytip(app, ui, &resp, "view.gridlines");
++        if resp.changed() || invoke(app, "view.gridlines") {
++            act(app, "view.gridlines", json!({"on": checkbox_on(resp.changed(), v)}));
++        }
++        let mut p = sh.2;
++        let resp = ui.checkbox(&mut p, print);
++        control_keytip(app, ui, &resp, "pageLayout.printGridlines");
++        if resp.changed() || invoke(app, "pageLayout.printGridlines") {
++            act(app, "pageLayout.printGridlines", json!({"on": checkbox_on(resp.changed(), p)}));
++        }
++    });
++    ui.vertical(|ui| {
++        ui.label(egui::RichText::new(app.ui.language.tr("Headings")).strong().small());
++        let mut v = sh.1;
++        let resp = ui.checkbox(&mut v, screen);
++        control_keytip(app, ui, &resp, "view.headings");
++        if resp.changed() || invoke(app, "view.headings") {
++            act(app, "view.headings", json!({"on": checkbox_on(resp.changed(), v)}));
++        }
++        if allow_print_headings {
++            let mut p = sh.3;
++            let resp = ui.checkbox(&mut p, print);
++            control_keytip(app, ui, &resp, "pageLayout.printHeadings");
++            if resp.changed() || invoke(app, "pageLayout.printHeadings") {
++                act(app, "pageLayout.printHeadings", json!({"on": checkbox_on(resp.changed(), p)}));
++            }
++        }
++    });
++    let rtl = app.session.active().and_then(|d| d.wb.active()).is_some_and(|s| s.right_to_left);
++    let r = big_button(ui, Icon::SheetRtl, "Sheet\nRight-to-Left", "Sheet Right-to-Left", false);
++    if rtl {
++        let t = Tokens::get(ui.ctx());
++        ui.painter().rect_stroke(r.rect, 5.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
++    }
++    if r.clicked() {
++        act(app, "view.rightToLeft", json!({"on": !rtl}));
++    }
++}
++
++fn page_setup(app: &mut SheetApp, ui: &mut Ui) {
+     let m = big_button(ui, Icon::Margins, "Margins", "Margins", true);
+     for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["pageLayout.margins", "dialog:pageSetup"]) {
+         keytip(app, ui, sequence, m.rect.center_bottom());
+@@ -106,53 +164,4 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
+     if __k.clicked() {
+         app.open_dialog("pageSetup", json!({"tab": "Sheet"}));
+     }
+-    sep(ui);
+-    let sh = app
+-        .session
+-        .active()
+-        .and_then(|d| d.wb.active().map(|s| (s.show_gridlines, s.show_headings, s.print.gridlines, s.print.headings)))
+-        .unwrap_or((true, true, false, false));
+-    // These two checkboxes mean the screen view vs. the printed page. English shows "View" (as in
+-    // Excel), but the key is distinct from the "View" tab so languages can word them apart.
+-    let screen = app.ui.language.tr("Sheet Options|View");
+-    let print = app.ui.language.tr("Print");
+-    ui.vertical(|ui| {
+-        ui.label(egui::RichText::new(app.ui.language.tr("Gridlines")).strong().small());
+-        let mut v = sh.0;
+-        let resp = ui.checkbox(&mut v, screen);
+-        control_keytip(app, ui, &resp, "view.gridlines");
+-        if resp.changed() || invoke(app, "view.gridlines") {
+-            act(app, "view.gridlines", json!({"on": checkbox_on(resp.changed(), v)}));
+-        }
+-        let mut p = sh.2;
+-        let resp = ui.checkbox(&mut p, print);
+-        control_keytip(app, ui, &resp, "pageLayout.printGridlines");
+-        if resp.changed() || invoke(app, "pageLayout.printGridlines") {
+-            act(app, "pageLayout.printGridlines", json!({"on": checkbox_on(resp.changed(), p)}));
+-        }
+-    });
+-    ui.vertical(|ui| {
+-        ui.label(egui::RichText::new(app.ui.language.tr("Headings")).strong().small());
+-        let mut v = sh.1;
+-        let resp = ui.checkbox(&mut v, screen);
+-        control_keytip(app, ui, &resp, "view.headings");
+-        if resp.changed() || invoke(app, "view.headings") {
+-            act(app, "view.headings", json!({"on": checkbox_on(resp.changed(), v)}));
+-        }
+-        let mut p = sh.3;
+-        let resp = ui.checkbox(&mut p, print);
+-        control_keytip(app, ui, &resp, "pageLayout.printHeadings");
+-        if resp.changed() || invoke(app, "pageLayout.printHeadings") {
+-            act(app, "pageLayout.printHeadings", json!({"on": checkbox_on(resp.changed(), p)}));
+-        }
+-    });
+-    let rtl = app.session.active().and_then(|d| d.wb.active()).is_some_and(|s| s.right_to_left);
+-    let r = big_button(ui, Icon::SheetRtl, "Sheet\nRight-to-Left", "Sheet Right-to-Left", false);
+-    if rtl {
+-        let t = Tokens::get(ui.ctx());
+-        ui.painter().rect_stroke(r.rect, 5.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+-    }
+-    if r.clicked() {
+-        act(app, "view.rightToLeft", json!({"on": !rtl}));
+-    }
+ }
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index e803d11..db9c388 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -10,6 +10,9 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
+         (Icon::PageBreak, "Page Break\nPreview", "view.pageBreakPreview"),
+         (Icon::PageLayout, "Page\nLayout", "view.pageLayout"),
+     ] {
++        if cmd == "view.pageLayout" && app.measurement_editor && !app.measurement_page_layout {
++            continue;
++        }
+         let __k = big_button(ui, icon, label, label, false);
+         control_keytip(app, ui, &__k, cmd);
+         if __k.clicked() {
+diff --git a/crates/ui-egui/src/tabs.rs b/crates/ui-egui/src/tabs.rs
+index 2c2572b..0c0f57c 100644
+--- a/crates/ui-egui/src/tabs.rs
++++ b/crates/ui-egui/src/tabs.rs
+@@ -486,6 +486,9 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
+                         (Icon::PageLayout, "Page Layout", "pageLayout", "view.pageLayout"),
+                         (Icon::Normal, "Normal", "normal", "view.normal"),
+                     ] {
++                        if cmd == "view.pageLayout" && app.measurement_editor && !app.measurement_page_layout {
++                            continue;
++                        }
+                         let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
+                         let cur = app.session.active().and_then(|d| d.wb.active().map(|s| s.view.as_str())).unwrap_or("normal");
+                         if cur == mode {

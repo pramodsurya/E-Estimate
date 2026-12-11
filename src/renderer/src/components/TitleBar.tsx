@@ -26,9 +26,22 @@ import { isComponentLike } from '../lib/tree'
 import { isRenamable } from './nodeVisual'
 import EstimateMark from './tutorial/EstimateMark'; import ClusterMark from './tutorial/ClusterMark'
 import { isTauriRuntime } from '../lib/platformApi'
+import { flushGridCraftEditor, hasPendingGridCraftEdits } from '../lib/gridcraft/editorSession'
 import { LEAD_MAP_IMAGE_PATH } from '../lib/leadMapGeometry'; import { useClusterStore } from '../store/useClusterStore'; import { isClusterPath } from '../lib/cluster'
 
 type MenuName = 'file' | 'component' | null
+
+function closeDesktopWindow(): void {
+  if (!hasPendingGridCraftEdits()) {
+    window.api.window.close()
+    return
+  }
+  void flushGridCraftEditor().then(async () => {
+    const { dirty, filePath, saveProject } = useStore.getState()
+    if (dirty && filePath) await saveProject({ background: true })
+    window.api.window.close()
+  }).catch((error) => console.error('Could not save the open measurement workbook.', error))
+}
 
 export default function TitleBar(): JSX.Element {
   const [menu, setMenu] = useState<MenuName>(null)
@@ -236,7 +249,7 @@ export default function TitleBar(): JSX.Element {
           <button className="wc-btn" title={maximized ? 'Restore' : 'Maximize'} onClick={() => window.api.window.toggleMaximize()}>
             {maximized ? <Copy size={13} /> : <Square size={13} />}
           </button>
-          <button className="wc-btn close" title="Close" onClick={() => window.api.window.close()}>
+          <button className="wc-btn close" title="Close" onClick={closeDesktopWindow}>
             <X size={16} />
           </button>
         </div>

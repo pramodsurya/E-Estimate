@@ -8,6 +8,8 @@ vendor/.downloads/
 vendor/.extract/
 vendor/win-x64/
 vendor/bund-analysis/
+/vendor/gridcraft/
+/src/renderer/public/gridcraft/
 build/bund-analysis/
 
 # Tauri signing keys — never commit private keys or generated key material.

@@ -119,14 +119,17 @@ async function runTests() {
     path.join(root, 'src/renderer/src/lib/excel-output/pageExcel.ts'),
     {
       '../../components/nodeVisual': { nodeDisplayName: (n) => n.name },
-      '../univerSpreadsheet': { createUniverWorkbookData: () => ({}), usedCellRange: () => null },
+      '../univerDocument': {
+        createUniverDocumentData: (page) => ({ body: { dataStream: page.document } })
+      },
       '../typist-output/itemTypst': {
-        buildItemSheetRenderData: () => renderData,
-        extractItemMedia: () => ({ images: [], shadowFiles: {} })
+        buildItemSheetRenderData: () => renderData
       },
       '../typist-output/documentTypst': {
         extractDocumentMedia: () => ({ images: [], shadowFiles: {} }),
-        parseDocumentToTypstData: () => docTypstData
+        parseDocumentToTypstData: (data) => data?.body
+          ? { paragraphs: [{ runs: [{ text: data.body.dataStream }] }] }
+          : docTypstData
       }
     }
   )
@@ -174,6 +177,19 @@ async function runTests() {
 
   // Nothing printable -> null payload so the caller fails loudly.
   assert.equal(pageExcel.buildPageExcelPayload(project, node, null), null)
+  const intro = { ...node, pageTemplate: 'introduction' }
+  const formattedIntro = pageExcel.buildPageExcelPayload(project, intro, details[0])
+  assert.equal(pageExcel.projectPageSheetName(intro), 'Introduction')
+  assert.equal(formattedIntro.grid.hideGridlines, true)
+  assert.equal(formattedIntro.grid.cells[0].style.align, 'center')
+  assert.ok(formattedIntro.grid.colWidthsPx[0] > 600, 'intro body uses the printable width')
+  assert.deepEqual(formattedIntro.grid.cells[1].runs[0].style, {
+    fontName: 'Times New Roman', sizePt: 11, bold: true, italic: false, underline: false
+  })
+  assert.equal(pageExcel.buildPageExcelPayload(project, intro, null).name, 'Introduction')
+  const legacyPage = { ...intro, document: 'An introduction saved as plain text.' }
+  const legacy = await pageExcel.preparePageExcelPayload(project, legacyPage)
+  assert.ok(legacy.grid.cells.some((cell) => cell.runs?.some((run) => run.text === legacyPage.document)))
   assert.equal(pageExcel.pageExcelFileName('P', 'Introduction'), 'P — Introduction.xlsx')
 
   console.log('cover + page excel tests passed')

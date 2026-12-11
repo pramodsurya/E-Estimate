@@ -1242,6 +1242,16 @@ textarea {
 .tree-row.selected {
   background: var(--bg-active);
 }
+.merge-checkbox { margin: 0; opacity: 0; cursor: pointer; }
+.tree-row:hover .merge-checkbox, .merge-checkbox:focus-visible, .merge-checkbox:checked,
+.explorer-tree:has(.merge-checkbox:checked) .merge-checkbox { opacity: 1; }
+.explorer-tree .tree-row.picked-sheet { background: var(--list-active-bg, #0a456b); }
+.shared-folder-icon { position: relative; }
+.shared-folder-icon .merge-checkbox { position: absolute; }
+.shared-sheet-row:hover .shared-folder-icon:has(input) svg,
+.shared-folder-icon:focus-within svg,
+.explorer-tree:has(.merge-checkbox:checked) .shared-folder-icon:has(input) svg { visibility: hidden; }
+.explorer-merge-error { padding: 6px 10px; color: var(--error, #ed9999); }
 .tree-row.shared-sheet-row {
   border-left: 2px solid var(--component);
   background: var(--bg-hover);
@@ -1309,7 +1319,7 @@ textarea {
   align-items: center;
   gap: 1px;
 }
-.tree-row:hover .node-actions {
+.tree-row:hover .node-actions, .tree-row:focus-within .node-actions {
   display: flex;
 }
 .node-iconbtn {

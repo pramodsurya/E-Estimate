@@ -57,8 +57,6 @@ pub struct LeadAvgPayload {
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct LeadWeightedEntryPayload {
     #[serde(default)]
-    pub key: String,
-    #[serde(default)]
     pub name: String,
     #[serde(default, alias = "leadKm")]
     pub lead_km: Option<serde_json::Value>,
@@ -107,33 +105,7 @@ pub struct LeadCalcPayload {
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]
-pub struct LeadWeightedRateCurvePayload {
-    #[serde(default, alias = "continuousBeyond5Km")]
-    pub continuous_beyond_5km: bool,
-    #[serde(default, alias = "head100m")]
-    pub head_100m: Option<f64>,
-    #[serde(default, alias = "head150m")]
-    pub head_150m: Option<f64>,
-    #[serde(default, alias = "upto1km")]
-    pub upto_1km: Option<f64>,
-    #[serde(default, alias = "upto2km")]
-    pub upto_2km: Option<f64>,
-    #[serde(default, alias = "upto3km")]
-    pub upto_3km: Option<f64>,
-    #[serde(default, alias = "upto4km")]
-    pub upto_4km: Option<f64>,
-    #[serde(default, alias = "upto5km")]
-    pub upto_5km: Option<f64>,
-    #[serde(default, alias = "perKm5To30")]
-    pub per_km_5_to_30: Option<f64>,
-    #[serde(default, alias = "perKmBeyond30")]
-    pub per_km_beyond_30: Option<f64>,
-}
-
-#[derive(Debug, Deserialize, Clone, Default)]
 pub struct LeadMaterialPayload {
-    #[serde(default)]
-    pub key: String,
     #[serde(default)]
     pub sl: String,
     #[serde(default)]
@@ -156,8 +128,6 @@ pub struct LeadMaterialPayload {
     pub avg_lead: Option<LeadAvgPayload>,
     #[serde(default, alias = "weightedLead")]
     pub weighted_lead: Option<LeadWeightedPayload>,
-    #[serde(default, alias = "weightedRateCurve")]
-    pub weighted_rate_curve: Option<LeadWeightedRateCurvePayload>,
     #[serde(default)]
     pub steps: Vec<LeadStepPayload>,
     #[serde(default)]

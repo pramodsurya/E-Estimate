@@ -401,7 +401,6 @@ fn test_excel_lead_workbook() {
                 tag: None,
             }],
             materials: vec![LeadMaterialPayload {
-                key: "lead-1".into(),
                 sl: "1".into(),
                 name: "Coarse aggregate".into(),
                 lead_km_text: "12.50 km".into(),
@@ -413,7 +412,6 @@ fn test_excel_lead_workbook() {
                 rate: Some(serde_json::json!(150.0)),
                 avg_lead: None,
                 weighted_lead: None,
-                weighted_rate_curve: None,
                 steps: vec![LeadStepPayload {
                     label: "Cartage".into(),
                     expression: "12.5 km".into(),
@@ -438,6 +436,8 @@ fn test_excel_lead_workbook() {
 
 #[test]
 fn test_excel_project_reuses_lead_and_data_templates() {
+    use std::io::{Cursor, Read};
+
     let mut req = ExcelCompileRequest {
         kind: ExcelKind::Project,
         project_name: Some("Linked Project".into()),
@@ -457,7 +457,7 @@ fn test_excel_project_reuses_lead_and_data_templates() {
                 ..Default::default()
             }]),
             leads: Some(vec![LeadRow {
-                lead_key: "lead-1".into(),
+                lead_key: "weighted-1".into(),
                 material: Some("Coarse aggregate".into()),
                 unit: Some("cum".into()),
                 quantity: Some(serde_json::json!(2.0)),
@@ -494,11 +494,9 @@ fn test_excel_project_reuses_lead_and_data_templates() {
                 },
             ],
             materials: vec![LeadMaterialPayload {
-                key: "weighted-1".into(),
                 name: "Coarse aggregate weighted".into(),
                 weighted_lead: Some(LeadWeightedPayload {
                     entries: vec![LeadWeightedEntryPayload {
-                        key: "lead-1".into(),
                         name: "Source 1".into(),
                         lead_km: Some(serde_json::json!(5.0)),
                         quantity_text: "10".into(),
@@ -506,18 +504,6 @@ fn test_excel_project_reuses_lead_and_data_templates() {
                         product: Some(serde_json::json!(50.0)),
                     }],
                     ..Default::default()
-                }),
-                weighted_rate_curve: Some(LeadWeightedRateCurvePayload {
-                    continuous_beyond_5km: false,
-                    head_100m: Some(10.0),
-                    head_150m: Some(15.0),
-                    upto_1km: Some(20.0),
-                    upto_2km: Some(30.0),
-                    upto_3km: Some(40.0),
-                    upto_4km: Some(50.0),
-                    upto_5km: Some(60.0),
-                    per_km_5_to_30: Some(5.0),
-                    per_km_beyond_30: Some(7.0),
                 }),
                 ..Default::default()
             }],
@@ -572,7 +558,6 @@ fn test_excel_project_reuses_lead_and_data_templates() {
                 work_qty_formula: Some("='Abstract_Linked'!$A$1".into()),
                 terms: vec![ProjectSeigniorageTermLink {
                     formula: "='Abstract_Linked'!$A$1*1".into(),
-                    lead_variant_id: Some("lead-1".into()),
                 }],
             }],
             cover_cost_ref: "'Abstract_Linked'!A1".into(),
@@ -583,7 +568,24 @@ fn test_excel_project_reuses_lead_and_data_templates() {
 
     let bytes = generate_workbook(&req).expect("linked project workbook");
     assert_eq!(&bytes[0..2], b"PK");
-    assert!(bytes.len() > 1_000, "combined workbook should not be empty");
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut sheet = |n| {
+        let mut xml = String::new();
+        zip.by_name(&format!("xl/worksheets/sheet{n}.xml"))
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    };
+    let lead = sheet(3);
+    assert!(!lead.contains("Seigniorage Statement"), "{lead}");
+    assert!(!lead.contains("<f>"), "{lead}");
+    let data = sheet(4);
+    assert!(data.contains("<f>'Lead Statement'!$G$8</f>"), "{data}");
+    let abstract_xml = sheet(2);
+    assert!(abstract_xml.contains("<f>'SSR Items'!"), "{abstract_xml}");
+    let seigniorage = sheet(5);
+    assert!(seigniorage.contains("<f>'Abstract_Linked'!$A$1*1</f>"), "{seigniorage}");
 
     // Project-owned sheets use the same image grid as standalone Detailed
     // sheets. A renderer dataBase64 image must not deserialize as empty.

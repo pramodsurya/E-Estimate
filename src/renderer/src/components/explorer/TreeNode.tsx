@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, useOptimistic, useTransition } from 'react'
-import { ChevronDown, ChevronRight, ChevronUp, FolderOpen, Pencil, Plus, Ruler, Trash2 } from 'lucide-react'
+import { useContext, useState, useOptimistic, useTransition } from 'react'
+import { ChevronDown, ChevronRight, ChevronUp, FolderOpen, Merge, Pencil, Plus, Ruler, Trash2 } from 'lucide-react'
 import { useStore } from '../../store/useStore'
 import type { ProjectNode } from '../../types/project'
-import { canMoveNode, isComponentLike } from '../../lib/tree'
+import { canReorderBetween, isComponentLike } from '../../lib/tree'
+import { RenameInput, SharedSheetName } from '../SharedSheetName'
+import { SheetSelection } from './SheetSelection'
 import { guideWallDetailId } from '../../lib/guideWall'
 import { bundDetailId } from '../../lib/bund'
 import { canalDetailId } from '../../lib/canal'
@@ -14,15 +16,18 @@ import { NodeIcon, isRenamable, nodeDisplayName } from '../nodeVisual'
 // memoization is left to the compiler.
 function TreeNode({
   node,
-  depth
+  depth,
+  canUp = false,
+  canDown = false
 }: {
   node: ProjectNode
   depth: number
+  canUp?: boolean
+  canDown?: boolean
 }): JSX.Element {
   const selected = useStore((s) => s.selectedId === node.id)
   const renaming = useStore((s) => s.renamingId === node.id)
   const expandedFlag = useStore((s) => s.expanded[node.id])
-  const root = useStore((s) => s.project?.root)
   const select = useStore((s) => s.select)
   const beginRename = useStore((s) => s.beginRename)
   const cancelRename = useStore((s) => s.cancelRename)
@@ -35,34 +40,18 @@ function TreeNode({
   const openAddItem = useStore((s) => s.openAddItem)
   const openSettings = useStore((s) => s.openSettings)
 
-  // Template-generated items (e.g. the Guide Wall CCDW items) are driven by the
-  // component's Detailed dashboard, so they are not shown as tree nodes.
-  const visibleChildren = node.children.filter((child) => !child.templateGenerated)
-  const sharedGroups = new Map<string, ProjectNode[]>()
-  for (const child of visibleChildren) {
-    if (child.kind !== 'item' || !child.sharedSheetId) continue
-    const members = sharedGroups.get(child.sharedSheetId) ?? []
-    members.push(child)
-    sharedGroups.set(child.sharedSheetId, members)
-  }
-  const renderedGroups = new Set<string>()
-  const childRows = visibleChildren.flatMap((child) => {
-    const id = child.kind === 'item' ? child.sharedSheetId : undefined
-    const members = id ? sharedGroups.get(id) : undefined
-    if (!id || !members || members.length < 2) return [<TreeNode key={child.id} node={child} depth={depth + 1} />]
-    if (renderedGroups.has(id)) return []
-    renderedGroups.add(id)
-    return [<SharedSheetTreeGroup key={`shared:${id}`} members={members} depth={depth + 1} />]
-  })
   // Template components always carry a synthetic "Detailed" row.
   const isTemplate =
     node.templateId === 'guide-wall' ||
     node.templateId === 'bund' ||
     node.templateId === 'canal' || node.templateId === 'slrb'
-  const hasChildren = visibleChildren.length > 0 || isTemplate
+  const hasChildren = isTemplate || node.children.some((child) => !child.templateGenerated)
   const isOpen = expandedFlag ?? (node.kind === 'title' || isTemplate)
   const renamable = isRenamable(node)
   const displayName = nodeDisplayName(node)
+  const selection = useContext(SheetSelection)
+  const sheetId = selection?.idFor(node)
+  const picked = sheetId && !node.sharedSheetId && selection?.ids.has(sheetId)
   const [, startTransition] = useTransition()
   const [optimisticName, setOptimisticName] = useOptimistic(
     displayName,
@@ -73,13 +62,11 @@ function TreeNode({
   // Only ordinary rows can be reordered; the arrows show on hover like the rest
   // of the row actions and are greyed out when there is no neighbour to swap.
   const reorderable = node.kind !== 'title' && !pinnedPage && !node.templateGenerated
-  const canUp = reorderable && Boolean(root && canMoveNode(root, node.id, 'up'))
-  const canDown = reorderable && Boolean(root && canMoveNode(root, node.id, 'down'))
 
   return (
     <>
       <div
-        className={`tree-row ${selected ? 'selected' : ''}`}
+        className={`tree-row ${selected ? 'selected' : ''}${picked ? ' picked-sheet' : ''}`}
         // Lets the tutorial point at "the component" or "the item" without
         // knowing what the user called it — names here are entirely theirs.
         data-tour={`tree-${node.kind}`}
@@ -91,7 +78,13 @@ function TreeNode({
         // — the reader is free to rename either.
         data-tour-page={node.pageTemplate || undefined}
         style={{ paddingLeft: 6 + depth * 12 }}
-        onClick={() => select(node.id)}
+        onClick={(event) => {
+          if (sheetId && selection && (event.ctrlKey || event.metaKey)) selection.toggle(sheetId, true)
+          else {
+            if (selection?.ids.size && !selection.busy) selection.clear()
+            select(node.id)
+          }
+        }}
         onDoubleClick={() => renamable && beginRename(node.id)}
       >
         <span
@@ -101,7 +94,8 @@ function TreeNode({
             if (hasChildren) toggleExpand(node.id)
           }}
         >
-          {hasChildren ? isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} /> : null}
+          {sheetId && !node.sharedSheetId ? <SheetCheckbox id={sheetId} name={displayName} /> :
+            hasChildren ? isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} /> : null}
         </span>
         <span className="node-icon">
           <NodeIcon node={node} />
@@ -127,6 +121,7 @@ function TreeNode({
         )}
         {!renaming && (
           <span className="node-actions">
+            {sheetId && <MergeButton id={sheetId} />}
             {reorderable && (
               <>
                 <button
@@ -253,34 +248,86 @@ function TreeNode({
           depth={depth + 1}
         />
       )}
-      {isOpen && childRows}
+      {isOpen && hasChildren && <TreeChildren childrenOfNode={node.children} depth={depth + 1} />}
     </>
   )
 }
 
 export default TreeNode
 
-function SharedSheetTreeGroup({ members, depth }: { members: ProjectNode[]; depth: number }): JSX.Element {
+interface TreeRow { node: ProjectNode; canUp: boolean; canDown: boolean }
+
+function SheetCheckbox({ id, name }: { id: string; name: string }): JSX.Element {
+  const selection = useContext(SheetSelection)!
+  return <input className="merge-checkbox" type="checkbox" aria-label={`Select ${name} for merge`}
+    title="Select for merge" checked={selection.ids.has(id)} disabled={selection.busy}
+    onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
+    onChange={() => selection.toggle(id)} />
+}
+
+function MergeButton({ id }: { id: string }): JSX.Element | null {
+  const selection = useContext(SheetSelection)!
+  if (selection.ids.size > 1 && !selection.ids.has(id)) return null
+  return <button type="button" className="node-iconbtn" title="Merge" aria-label="Merge" disabled={selection.busy}
+    onClick={(event) => { event.stopPropagation(); selection.merge(id) }}><Merge size={14} /></button>
+}
+
+function TreeChildren({ childrenOfNode, depth }: { childrenOfNode: ProjectNode[]; depth: number }): JSX.Element {
+  const visible = childrenOfNode.filter((node) => !node.templateGenerated)
+  const rows = visible.map((node, index) => ({
+    node,
+    canUp: index > 0 && canReorderBetween(node, visible[index - 1]),
+    canDown: index + 1 < visible.length && canReorderBetween(node, visible[index + 1])
+  }))
+  const groups = new Map<string, TreeRow[]>()
+  for (const row of rows) {
+    const id = row.node.kind === 'item' && row.node.sharedSheetId
+    if (!id) continue
+    const members = groups.get(id)
+    if (members) members.push(row)
+    else groups.set(id, [row])
+  }
+  return <>{rows.map((row) => {
+    const id = row.node.kind === 'item' && row.node.sharedSheetId
+    const members = id ? groups.get(id) : undefined
+    if (!members) return <TreeNode key={row.node.id} {...row} depth={depth} />
+    return row === members[0] ? <SharedSheetTreeGroup key={`shared:${id}`} members={members} depth={depth} /> : null
+  })}</>
+}
+
+function SharedSheetTreeGroup({ members, depth }: { members: TreeRow[]; depth: number }): JSX.Element {
   const [open, setOpen] = useState(true)
   const selectedId = useStore((state) => state.selectedId)
   const select = useStore((state) => state.select)
-  const selectedMember = members.find((member) => member.id === selectedId)
-  const name = members[0]?.sharedSheetName || 'Shared sheet'
+  const selectedMember = members.find((row) => row.node.id === selectedId)?.node
+  const name = members[0]?.node.sharedSheetName || 'Shared sheet'
+  const selection = useContext(SheetSelection)
+  const sheetId = selection?.idFor(members[0]?.node)
+  const picked = sheetId && selection?.ids.has(sheetId)
   return (
     <>
       <div
-        className={`tree-row shared-sheet-row ${selectedMember ? 'active-group' : ''}`}
+        className={`tree-row shared-sheet-row ${selectedMember ? 'active-group' : ''}${picked ? ' picked-sheet' : ''}`}
         data-tour="tree-shared-sheet"
         style={{ paddingLeft: 6 + depth * 12 }}
-        onClick={() => select(selectedMember?.id ?? members[0]!.id)}
+        onClick={(event) => {
+          if (sheetId && selection && (event.ctrlKey || event.metaKey)) selection.toggle(sheetId, true)
+          else {
+            if (selection?.ids.size && !selection.busy) selection.clear()
+            select(selectedMember?.id ?? members[0]!.node.id)
+          }
+        }}
       >
         <span className="twisty" onClick={(event) => { event.stopPropagation(); setOpen(!open) }}>
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
-        <span className="node-icon"><FolderOpen size={15} color="var(--component)" /></span>
-        <span className="node-label" title={`${members.length} items use one spreadsheet`}>{name} ({members.length})</span>
+        <span className="node-icon shared-folder-icon"><FolderOpen size={15} color="var(--component)" />
+          {sheetId && <SheetCheckbox id={sheetId} name={name} />}
+        </span>
+        <SharedSheetName id={members[0]!.node.sharedSheetId!} name={name} count={members.length} />
+        {sheetId && <span className="node-actions"><MergeButton id={sheetId} /></span>}
       </div>
-      {open && members.map((member) => <TreeNode key={member.id} node={member} depth={depth + 1} />)}
+      {open && members.map((row) => <TreeNode key={row.node.id} {...row} depth={depth + 1} />)}
     </>
   )
 }
@@ -307,48 +354,5 @@ function TemplateDetailRow({
       </span>
       <span className="node-label">Detailed</span>
     </div>
-  )
-}
-
-function RenameInput({
-  initial,
-  onCommit,
-  onCancel
-}: {
-  initial: string
-  onCommit: (v: string) => void
-  onCancel: () => void
-}): JSX.Element {
-  const ref = useRef<HTMLInputElement>(null)
-  const done = useRef(false)
-  const [value, setValue] = useState(initial)
-
-  useEffect(() => {
-    ref.current?.focus()
-    ref.current?.select()
-  }, [])
-
-  const commit = (): void => {
-    if (done.current) return
-    done.current = true
-    onCommit(value)
-  }
-
-  return (
-    <input
-      ref={ref}
-      className="rename-input"
-      value={value}
-      onClick={(e) => e.stopPropagation()}
-      onChange={(e) => setValue(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') commit()
-        else if (e.key === 'Escape') {
-          done.current = true
-          onCancel()
-        }
-      }}
-      onBlur={commit}
-    />
   )
 }

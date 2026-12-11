@@ -44,8 +44,6 @@ pub struct ProjectPayload {
 pub struct ProjectSeigniorageTermLink {
     #[serde(default)]
     pub formula: String,
-    #[serde(default, alias = "leadVariantId")]
-    pub lead_variant_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]

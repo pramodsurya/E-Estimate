@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { FileCode } from 'lucide-react'
 import { NodeIcon, kindLabel } from '../nodeVisual'
 import type { ProjectNode } from '../../types/project'
-import UniverDocument from './UniverDocument'
+import UniverDocument, { type UniverDocumentHandle } from './UniverDocument'
 import { useStore } from '../../store/useStore'
 import EEstimatePrintStudio from '../typst/EEstimatePrintStudio'
 import {
@@ -58,8 +58,8 @@ async function exportIntroductionExcel(node: ProjectNode): Promise<void> {
 export default function PageEditor({ node }: { node: ProjectNode }): JSX.Element {
   const project = useStore((state) => state.project)
   const [introductionStudioOpen, setIntroductionStudioOpen] = useState(false)
+  const documentEditor = useRef<UniverDocumentHandle>(null)
   const isFrontPage = node.pageTemplate === 'front'
-  const isIntroduction = node.pageTemplate === 'introduction'
 
   if (isFrontPage && project) {
     const savedCoverRaw = project.printStudioDocuments?.[COVER_STUDIO_SCOPE]
@@ -99,7 +99,7 @@ export default function PageEditor({ node }: { node: ProjectNode }): JSX.Element
           <FileCode size={14} /> Open Print Studio
         </button>
       </div>
-      <UniverDocument node={node} />
+      <UniverDocument ref={documentEditor} node={node} />
       {introductionStudioOpen && project && (
         <EEstimatePrintStudio
           scopeKey={itemSheetScopeKey(node)}
@@ -115,7 +115,10 @@ export default function PageEditor({ node }: { node: ProjectNode }): JSX.Element
           projectDocumentSettings={resolveItemSheetDocumentSettings(project, node)}
           savedDocumentSettings={project.printStudioDocumentSettings?.[itemSheetScopeKey(node)]}
           excelExportLabel="Download this page as an Excel workbook"
-          onExportExcel={() => exportIntroductionExcel(node)}
+          onExportExcel={async () => {
+            await documentEditor.current?.flush()
+            await exportIntroductionExcel(node)
+          }}
           onSave={async (source, settings) => {
             useStore.getState().updatePrintStudioDocument(itemSheetScopeKey(node), source, settings)
             await useStore.getState().saveProject({ requireSaved: true })

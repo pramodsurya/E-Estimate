@@ -16,8 +16,10 @@ import { useState } from 'react'
 import { useStore } from '../../store/useStore'
 import { componentScopeKey, resolveComponentPrintPart } from '../../lib/typist-output/componentTypst'
 import { assembleComponentPrintWithItems } from '../../lib/typist-output/projectPrintBook'
+import { compileGridCraftComponentPdf, componentGridCraftItems } from '../../lib/gridcraft/componentPdf'
+import { applyGridCraftDetails, GRIDCRAFT_DETAIL_NAME, planGridCraftDetailSheets } from '../../lib/gridcraft/componentExcel'
 import { excelPrintSettings, resolveExcelDocumentSettings, resolveItemExcelDocumentSettings } from '../../lib/excel-output/excelDocumentSettings'
-import { buildComponentExcelPayload, componentExcelFileName } from '../../lib/excel-output/componentExcel'
+import { buildComponentExcelPayload, componentExcelFileName, type ComponentQuantityOverride } from '../../lib/excel-output/componentExcel'
 import { prepareComponentExcelParts } from '../../lib/excel-output/componentDetailPrep'
 import { bundExcelFileName, prepareBundExcelPlan } from '../../lib/excel-output/bundExcel'
 import { buildBundOutputModel } from '../../lib/typist-output/bund/bundTypst'
@@ -50,7 +52,6 @@ import { resolveManualAreaAllowance } from '../../lib/manualAreaAllowance'
 import { resolveAreaAllowance } from '../../lib/masterData'
 import { ALLOWANCE_TYPES } from '../newproject/NewProjectForm'
 import { collectProjectItems } from '../../lib/projectPrintInputs'
-import { findSharedOwner, findSharedPrintSource, sharedSheetScopeKey } from '../../lib/sharedSheet'
 import { itemSheetScopeKey } from '../../lib/typist-output/itemTypst'
 import { sanitizeSheetName } from '../../lib/excel-output/detailGrid'
 import { buildSlrbOutputModel, slrbDetailId } from '../../lib/slrb'
@@ -197,8 +198,13 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
     if (!project || !printStudioOpen) return null
     const storedRates = project.dashboardSnapshot?.componentRates?.[node.id] ?? EMPTY_RATES
     const storedRecipes = project.dashboardSnapshot?.componentRecipes?.[node.id] ?? EMPTY_RECIPES
-    return resolveComponentPrintPart(project, node, storedRecipes, (item) => storedRates[item.id] ?? undefined, { deferBundInputs: true })
+    const excludedItemIds = new Set(componentGridCraftItems(node, project.root).map((item) => item.id))
+    return resolveComponentPrintPart(project, node, storedRecipes, (item) => storedRates[item.id] ?? undefined, {
+      deferBundInputs: true,
+      excludedItemIds
+    })
   })()
+  const hasGridCraftDetails = componentGridCraftItems(node, project?.root ?? node).length > 0
 
   const boqPrintStudio = (() => {
     if (!project || !boqOpen) return null
@@ -228,24 +234,59 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
       const rate = currentSnapshot?.componentRates?.[node.id]?.[item.id]
       return dashboardItemIsSynced(currentSnapshot, item) && typeof rate === 'number' ? rate : undefined
     }
-    const { renderData, directNodes, details } = await prepareComponentExcelParts(current, section, recipes, currentRateOf)
-    // Each external item needs its own worksheet to retain its own paper,
-    // orientation and margins. A single stacked worksheet cannot hold them.
+    const parts = await prepareComponentExcelParts(current, section, recipes, currentRateOf)
+    const { renderData, directNodes, details } = parts
+
+    const plans = await planGridCraftDetailSheets(GRIDCRAFT_DETAIL_NAME, current, parts, {
+      marginsMm: documentPrintSettings.marginsMm
+    })
+    const measurementQuantities: Array<ComponentQuantityOverride | null> = directNodes.map(() => null)
+    for (const { detailed } of plans) {
+      detailed.qtyRefs.forEach((ref, index) => {
+        if (ref) measurementQuantities[index] = { sheet: detailed.name, ref }
+      })
+    }
     const exportDetails = details.map((detail, index) => detail && {
       ...detail,
       name: sanitizeSheetName(`Item_${index + 1}_${detail.name}`)
     })
-    const itemSheetPrintSettings = Object.fromEntries(exportDetails.flatMap((detail, index) => {
+    const sheetPrintSettings = Object.fromEntries(exportDetails.flatMap((detail, index) => {
       if (!detail) return []
       const item = directNodes[index]!
-      const owner = item.sharedSheetId ? findSharedOwner(current.root, item.sharedSheetId) ?? item : item
-      const printNode = item.sharedSheetId ? findSharedPrintSource(current.root, item.sharedSheetId) ?? owner : item
-      const scope = item.sharedSheetId ? sharedSheetScopeKey(item.sharedSheetId) : itemSheetScopeKey(item)
-      return [[detail.name, excelPrintSettings(resolveItemExcelDocumentSettings(current, scope, {
-        ...owner,
-        print: printNode.print
-      }))]]
+      return [[detail.name, excelPrintSettings(resolveItemExcelDocumentSettings(current, itemSheetScopeKey(item), item))]]
     }))
+    for (const { pageSize, detailed } of plans) {
+      sheetPrintSettings[detailed.name] = {
+        ...documentPrintSettings, pageSize, orientation: detailed.landscape ? 'landscape' : 'portrait'
+      }
+    }
+    const compileSettings = {
+      preferPath: plans.length === 0,
+      printSettings: documentPrintSettings,
+      sheetPrintSettings
+    }
+    const preparePayload = (templateQuantities: Array<ComponentQuantityOverride | null> = []) => {
+      const quantities = measurementQuantities.map((ref, index) => ref ?? templateQuantities[index] ?? null)
+      const payload = buildComponentExcelPayload(renderData, exportDetails, null, quantities)
+      payload.detailSheets.push(...plans.map(({ detailed: { name, grid, landscape } }) => ({ name, grid, landscape })))
+      return payload
+    }
+    const saveWorkbook = async (
+      result: Awaited<ReturnType<typeof window.api.excel.compile>>,
+      filename: string
+    ): Promise<void> => {
+      if (!result || !result.ok || (plans.length ? !result.data : !result.filePath)) {
+        throw new Error(result?.error || 'Excel engine did not return the component workbook.')
+      }
+      if (plans.length) {
+        const otherSheets = exportDetails.flatMap((detail) => detail ? [{ name: detail.name, cells: detail.grid.cells }] : [])
+        const workbook = await applyGridCraftDetails(result.data!, plans, otherSheets)
+        await window.api.export.workbook(workbook, filename.replace(/\.xlsx$/i, ''))
+      } else {
+        await window.api.export.workbook('', filename.replace(/\.xlsx$/i, ''), undefined, { sourcePath: result.filePath })
+      }
+    }
+
     // Bund template nodes export the bund workbook: the same component
     // Abstract + external details with the three bund sheets injected
     // between the Items register and the details (mirrors injectBundLayout).
@@ -261,22 +302,13 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
       })
       const bundResult = await window.api.excel.compile({
         kind: 'bund',
-        preferPath: true,
-        printSettings: documentPrintSettings,
-        sheetPrintSettings: itemSheetPrintSettings,
+        ...compileSettings,
         bund: {
-          component: buildComponentExcelPayload(renderData, exportDetails, null, quantityOverrides),
+          component: preparePayload(quantityOverrides),
           sheets: plan.sheets
         }
       })
-      if (!bundResult || !bundResult.ok || !bundResult.filePath) {
-        throw new Error(bundResult?.error || 'Excel engine did not return a workbook path.')
-      }
-      if (typeof window.api.export.workbook !== 'function') {
-        throw new Error('Excel export channel is unavailable.')
-      }
-      const bundFileName = bundExcelFileName(renderData.project, renderData.component.name)
-      await window.api.export.workbook('', bundFileName, undefined, { sourcePath: bundResult.filePath })
+      await saveWorkbook(bundResult, bundExcelFileName(renderData.project, renderData.component.name))
       return
     }
     // Guide-wall template nodes export the guide-wall workbook the same way.
@@ -296,22 +328,13 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
       })
       const guideResult = await window.api.excel.compile({
         kind: 'guidewall',
-        preferPath: true,
-        printSettings: documentPrintSettings,
-        sheetPrintSettings: itemSheetPrintSettings,
+        ...compileSettings,
         guidewall: {
-          component: buildComponentExcelPayload(renderData, exportDetails, null, quantityOverrides),
+          component: preparePayload(quantityOverrides),
           sheets: plan.sheets
         }
       })
-      if (!guideResult || !guideResult.ok || !guideResult.filePath) {
-        throw new Error(guideResult?.error || 'Excel engine did not return a workbook path.')
-      }
-      if (typeof window.api.export.workbook !== 'function') {
-        throw new Error('Excel export channel is unavailable.')
-      }
-      const guideFileName = guideWallExcelFileName(renderData.project, renderData.component.name)
-      await window.api.export.workbook('', guideFileName, undefined, { sourcePath: guideResult.filePath })
+      await saveWorkbook(guideResult, guideWallExcelFileName(renderData.project, renderData.component.name))
       return
     }
     const slrbPlan = section.templateId === 'slrb' && section.slrb
@@ -320,24 +343,10 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
       const ref = item.templateMeasurementKey ? slrbPlan.refs.get(item.templateMeasurementKey) : undefined
       return ref ? {sheet:slrbPlan.sheet.name,ref} : null
     }) : []
-    const componentPayload = buildComponentExcelPayload(renderData, exportDetails, null, slrbOverrides)
+    const componentPayload = preparePayload(slrbOverrides)
     if (slrbPlan) componentPayload.detailSheets.unshift(slrbPlan.sheet)
-    const payload = {
-      kind: 'component',
-      preferPath: true,
-      printSettings: documentPrintSettings,
-      sheetPrintSettings: itemSheetPrintSettings,
-      component: componentPayload
-    }
-    const result = await window.api.excel.compile(payload)
-    if (!result || !result.ok || !result.filePath) {
-      throw new Error(result?.error || 'Excel engine did not return a workbook path.')
-    }
-    if (typeof window.api.export.workbook !== 'function') {
-      throw new Error('Excel export channel is unavailable.')
-    }
-    const fileName = componentExcelFileName(renderData.project, renderData.component.name)
-    await window.api.export.workbook('', fileName, undefined, { sourcePath: result.filePath })
+    const result = await window.api.excel.compile({ kind: 'component', ...compileSettings, component: componentPayload })
+    await saveWorkbook(result, componentExcelFileName(renderData.project, renderData.component.name))
   }
 
   const exportBoqExcel = async (): Promise<void> => {
@@ -619,6 +628,14 @@ export default function ComponentDashboard({ node }: { node: ProjectNode }): JSX
           onRequestSync={async () => {
             if (!(await syncDashboard())) throw new Error('Component Sync did not complete. Check the dashboard error and retry.')
           }}
+          compileBook={hasGridCraftDetails ? async (source, onPhase) => {
+            const current = useStore.getState().project
+            const section = current ? findNode(current.root, node.id) : null
+            if (!current || !section || current.id !== project.id) throw new Error('The active component has changed.')
+            const storedRates = current.dashboardSnapshot?.componentRates?.[node.id] ?? EMPTY_RATES
+            const storedRecipes = current.dashboardSnapshot?.componentRecipes?.[node.id] ?? EMPTY_RECIPES
+            return compileGridCraftComponentPdf(current, section, source, storedRecipes, (item) => storedRates[item.id] ?? undefined, onPhase)
+          } : undefined}
           assembleCompile={async (source) => {
             const current = useStore.getState().project
             const section = current ? findNode(current.root, node.id) : null

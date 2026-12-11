@@ -1,4 +1,4 @@
-# One-pass verification for the Univer faithful-export work.
+# One-pass verification for the GridCraft and document export paths.
 # Run from the repo root on a Windows dev machine with node + cargo installed:
 #   powershell -ExecutionPolicy Bypass -File scripts/verify-exports.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/verify-exports.ps1 -SelfTest
@@ -81,15 +81,11 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 } else {
   $nodeSuites = @(
     'test-excel-mapping.cjs',
-    'test-excel-mapping-pdf.cjs',
-    'test-univer-fidelity.cjs',
-    'test-univer-sheet-edgecases.cjs',
-    'test-component-display-text.cjs',
-    'test-nowrap-layout.cjs',
-    'test-orange-wrap.cjs',
     'test-item-typst.cjs',
     'test-component-excel.cjs',
-    'test-worksheet-typst.cjs'
+    'test-cover-page-excel.cjs',
+    'test-project-wire.cjs',
+    'test-gridcraft-release.cjs'
   )
   foreach ($s in $nodeSuites) {
     if (Test-Path "scripts/$s") {

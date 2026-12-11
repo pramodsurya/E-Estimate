@@ -131,13 +131,7 @@ function mocks() {
     './coverExcel': { buildCoverExcelPayload: async () => ({ workName: 'Kodangal Lift' }) },
     './pageExcel': {
       preparePageExcelPayload: async () => null,
-      projectPageSheetName: (node) => `Page_${node.id}`,
-      projectSharedSheetName: (node) => `Shared_${node.sharedSheetId}`
-    },
-    '../sharedSheet': {
-      sharedSheetScopeKey: (id) => `shared-sheet-${id}`,
-      findSharedOwner: () => null,
-      findSharedPrintSource: () => null
+      projectPageSheetName: (node) => `Page_${node.id}`
     },
     '../typist-output/itemTypst': { itemSheetScopeKey: (item) => `item-sheet-${item.id}` },
     '../dataSheets': {
@@ -278,10 +272,10 @@ async function runTests() {
     ['ds1', 2, 20, 5]
   )
 
-  // 4. Seigniorage preserves the exact backend term and Lead bucket.
+  // 4. Seigniorage preserves the quantity factor for each item occurrence.
   assert.equal(input.seigniorage.length, 1)
   assert.deepEqual(input.seigniorage[0].terms, [
-    { itemKey: 'n1', factor: 2, leadVariantId: 'v1' }
+    { itemKey: 'n1', factor: 2 }
   ])
 
   // 5. Charges follow the General Abstract; Gen order is top-level.
@@ -304,6 +298,37 @@ async function runTests() {
   )
   assert.equal(payload.sheets[2].printSettings.pageSize, 'A4', 'item tab keeps its own resolved page settings')
 
+  const repeat = { ...ITEM_NODE, id: 'n2' }
+  const repeatOther = { ...ITEM_NODE, id: 'n3' }
+  const repeatedProject = project()
+  repeatedProject.root.children = [{ ...COMP_NODE, children: [ITEM_NODE, repeat, repeatOther] }]
+  const repeatedMocks = mocks()
+  const original = await repeatedMocks['./componentDetailPrep'].prepareComponentExcelParts()
+  repeatedMocks['./componentDetailPrep'].prepareComponentExcelParts = async () => ({
+    ...original,
+    directNodes: [ITEM_NODE, repeat, repeatOther],
+    details: [original.details[0], original.details[0], original.details[0]],
+    headers: [original.headers[0], original.headers[0], original.headers[0]],
+    renderData: {
+      ...original.renderData,
+      abstract: [1, 2, 3].map((index) => ({ ...original.renderData.abstract[0], sl: String(index) }))
+    }
+  })
+  repeatedMocks['../projectPrintInputs'].collectProjectItems = () => [ITEM_NODE, repeat, repeatOther]
+  const sharedData = repeatedMocks['../dataSheets'].collectDataSheets()[0]
+  repeatedMocks['../dataSheets'].collectDataSheets = () => [
+    sharedData,
+    { ...sharedData, id: 'ds1::scoped', itemNode: repeat, usageNodeIds: [repeat.id, repeatOther.id] }
+  ]
+  const repeatedWire = loadTsModule(path.join(root, 'src/renderer/src/lib/excel-output/projectWire.ts'), repeatedMocks)
+  const repeated = await repeatedWire.assembleProjectDashboardInput(repeatedProject)
+  assert.deepEqual(repeated.items.map(({ key, dataKey }) => [key, dataKey]), [
+    ['n1', 'ds1'], ['n2', 'ds1::scoped'], ['n3', 'ds1::scoped']
+  ], 'same item code keeps separate measurement cells and the correct scoped DATA rate')
+  const repeatedPayload = projectExcel.buildProjectDashboardPayload(repeated)
+  assert.deepEqual(repeatedPayload.links.filter((link) => link.kind === 'data-rate').map((link) => link.key),
+    ['ds1', 'ds1::scoped', 'ds1::scoped'])
+
   const sharedProject = project()
   sharedProject.root.children[0] = {
     ...COMP_NODE,
@@ -314,16 +339,18 @@ async function runTests() {
     ]
   }
   const sharedMocks = mocks()
-  sharedMocks['./pageExcel'] = {
-    preparePageExcelPayload: async (_project, node, name) => node.sharedSheetId
-      ? { name, grid: grid([{ r: 0, c: 0, value: 'Shared measurement' }], [20]) }
-      : null,
-    projectPageSheetName: (node) => `Page_${node.id}`,
-    projectSharedSheetName: (node) => `Shared_${node.sharedSheetId}`
+  sharedMocks['../gridcraft/componentExcel'] = {
+    planGridCraftDetailSheets: async () => [{
+      sharedSheetId: 'group-1',
+      pageSize: 'A4',
+      detailed: { name: 'Shared Measurements', grid: grid([{ r: 0, c: 0, value: 10 }], [20]), qtyRefs: [{ r: 0, c: 0 }] },
+      blocks: []
+    }]
   }
   const sharedWire = loadTsModule(path.join(root, 'src/renderer/src/lib/excel-output/projectWire.ts'), sharedMocks)
   const sharedInput = await sharedWire.assembleProjectDashboardInput(sharedProject)
-  assert.deepEqual(sharedInput.components[0].pages.map((page) => page.name), ['Shared_group-1'], 'one shared group produces one Excel tab')
+  assert.deepEqual(sharedInput.components[0].templateSheets.map((sheet) => sheet.name), ['Shared Measurements'])
+  assert.deepEqual(sharedInput.items[0].detailRef, { sheet: 'Shared Measurements', r: 0, c: 0 })
 
   // 7. Fail-loud: unsynced lead variant throws naming it.
   const wire2 = loadTsModule(
