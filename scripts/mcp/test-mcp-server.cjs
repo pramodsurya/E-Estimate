@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 
@@ -49,6 +50,35 @@ async function run() {
   })
   assert.equal(init.serverInfo.name, 'e-estimate-mcp-server')
   console.log('✓ Initialized MCP Server')
+
+  const selectionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eestimate-mcp-selection-'))
+  try {
+    const activePath = path.join(selectionDir, 'active.eestimate')
+    const missingPath = path.join(selectionDir, 'missing.eestimate')
+    const active = await call('tools/call', {
+      name: 'create_project',
+      arguments: { name: 'Active project', projectPath: activePath }
+    })
+    assert.equal(active.isError, undefined)
+    const original = fs.readFileSync(activePath)
+    const rejected = await call('tools/call', {
+      name: 'create_custom_component',
+      arguments: { name: 'Wrong project', projectPath: missingPath }
+    })
+    assert.equal(rejected.isError, true)
+    assert.match(rejected.content[0].text, /Project file not found/)
+    assert.equal(fs.existsSync(missingPath), false)
+    assert.deepEqual(fs.readFileSync(activePath), original)
+    const current = await call('tools/call', { name: 'get_project_tree', arguments: {} })
+    assert.equal(JSON.parse(current.content[0].text).projectName, 'Active project')
+    console.log('✓ An explicit missing project leaves the active project and both paths intact')
+  } finally {
+    fs.rmSync(selectionDir, { recursive: true, force: true })
+  }
+  if (process.argv.includes('--project-selection-only')) {
+    mcpProcess.kill()
+    return
+  }
 
   // 2. List tools
   const toolsRes = await call('tools/list', {})
