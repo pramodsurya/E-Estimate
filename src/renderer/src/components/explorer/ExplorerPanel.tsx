@@ -4,7 +4,7 @@ import { useStore } from '../../store/useStore'
 import { memberLeadStatus, useClusterStore } from '../../store/useClusterStore'
 import type { LoadedMember } from '../../store/useClusterStore'
 import ClusterMark from '../tutorial/ClusterMark'
-import TreeNode from './TreeNode'
+import { ProjectExplorerTree } from './TreeNode'
 import { SheetSelection } from './SheetSelection'
 import { usesGridCraftMeasurement } from '../../lib/gridcraft/scope'
 import { projectTreeIndex } from '../../lib/tree'
@@ -207,12 +207,8 @@ function ProjectExplorer({ project }: { project: EestimateProject }): JSX.Elemen
           </button>
         </div>
       </div>
-      <div className="panel-body">
-        {error && <div className="explorer-merge-error" role="alert">{error}</div>}
-        <div className="tree explorer-tree">
-          <TreeNode node={project.root} depth={0} />
-        </div>
-      </div>
+      {error && <div className="explorer-merge-error" role="alert">{error}</div>}
+      <ProjectExplorerTree root={project.root} />
     </SheetSelection.Provider>
   )
 }

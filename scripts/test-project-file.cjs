@@ -292,3 +292,46 @@ useStore.getState().closeProject()
 assert.equal(useStore.getState().setDashboardSnapshot(edited, stale), false)
 assert.equal(useStore.getState().project, null)
 console.log('project file: stale snapshots and Lead updates are rejected after edits, history changes and close')
+
+async function testAutosaveRetry() {
+  const tempDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'eestimate-autosave-'))
+  const folder = path.join(tempDir, 'unavailable')
+  const filePath = path.join(folder, 'project.eestimate')
+  const originalWindow = global.window
+  const originalStorage = global.localStorage
+  global.window = {
+    api: {
+      project: {
+        async save(data, destination) {
+          fs.writeFileSync(destination, JSON.stringify(data))
+          return { canceled: false, path: destination }
+        }
+      },
+      recent: { list: async () => [] }
+    }
+  }
+  global.localStorage = { setItem() {} }
+  try {
+    useStore.setState({ project: edited, filePath, dirty: true })
+    await assert.rejects(useStore.getState().saveProject(), { code: 'ENOENT' })
+    assert.equal(useStore.getState().dirty, true)
+    assert.match(useStore.getState().saveError, /unavailable/)
+    assert.equal(fs.existsSync(filePath), false)
+
+    fs.mkdirSync(folder)
+    await useStore.getState().saveProject()
+    assert.equal(useStore.getState().dirty, false)
+    assert.equal(useStore.getState().saveError, null)
+    assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).id, edited.id)
+    console.log('project file: autosave shows the write error and retries after the folder is restored')
+  } finally {
+    global.window = originalWindow
+    global.localStorage = originalStorage
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+}
+
+testAutosaveRetry().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

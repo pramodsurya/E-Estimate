@@ -138,7 +138,8 @@ window.mountMeasurement = (project, node) => {
     return createElement('div', { className: 'app' },
       createElement('div', { className: 'titlebar' }),
       createElement('div', { className: 'app-body' },
-        ${mergeOnly} && createElement('aside', { style: { width: 300 } }, createElement(ExplorerPanel)), createElement(WorkArea)),
+        ${mergeOnly} && createElement('aside', { className: 'sidebar', style: { width: 300 } },
+          createElement('div', { className: 'sidebar-top' }, createElement(ExplorerPanel))), createElement(WorkArea)),
       settingsOpen && createElement(SettingsModal))
   }
   root.render(createElement(TestEditor))
@@ -353,7 +354,12 @@ async function checkExplorerMerge(page, frame) {
     const third = { ...first, id: 'detail-item-3', itemCode: 'IRR-DAW-2-5', name: 'IRR-DAW-2-5',
       itemDescription: 'Appended measurement description', finalCell: { row: 1, column: 1 },
       gridcraft: { ...first.gridcraft, xlsxBase64: incoming.workbook, finalValue: 14 } }
-    store.setState({ project: { ...project, root: { ...project.root, children: [{ ...parent, children: [first, second, third] }] } } })
+    const extraPages = Array.from({ length: 210 }, (_, index) => ({
+      id: 'extra-page-' + index, kind: 'page', name: 'Extra page ' + (index + 1), children: []
+    }))
+    store.setState({ project: { ...project, root: { ...project.root, children: [
+      { ...parent, children: [first, second, third] }, ...extraPages
+    ] } } })
     window.api.project = { save: async (data) => { window.savedMerge = data; return { canceled: false } } }
   })
   await frame.evaluate(async () => {
@@ -368,6 +374,14 @@ async function checkExplorerMerge(page, frame) {
   const thirdRow = page.locator('[data-tour-code="IRR-DAW-2-5"]')
   await secondRow.hover()
   await secondRow.getByRole('checkbox').check()
+  const explorer = page.getByRole('region', { name: 'Project Explorer' })
+  await explorer.focus()
+  await explorer.evaluate((element) => { element.scrollTop = element.scrollHeight })
+  await explorer.getByText('Extra page 210', { exact: true }).waitFor()
+  await secondRow.waitFor({ state: 'detached' })
+  await explorer.evaluate((element) => { element.scrollTop = 0 })
+  await secondRow.waitFor()
+  assert.equal(await secondRow.getByRole('checkbox').isChecked(), true, 'merge selection survives virtual scrolling')
   await page.locator('[data-tour-code="IRR-CAW-1-1"]').getByRole('checkbox').check()
   assert.equal(await page.locator('.panel-header').getByRole('button', { name: /Merge/ }).count(), 0)
   await secondRow.hover()

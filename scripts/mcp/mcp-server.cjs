@@ -38,20 +38,19 @@ function ensureProject(specifiedPath) {
     if (activeProject) return { project: activeProject, path: null }
     throw new Error('No active project. Call create_project or load_project first, or supply projectPath.')
   }
+  if (specifiedPath && !fs.existsSync(pPath)) {
+    throw new Error(`Project file not found at ${pPath}`)
+  }
   if (!activeProject || activeProjectPath !== pPath) {
-    if (fs.existsSync(pPath)) {
-      activeProject = ops.loadProject(pPath)
-      activeProjectPath = pPath
-    } else if (!activeProject) {
-      throw new Error(`Project file not found at ${pPath}`)
-    }
+    activeProject = ops.loadProject(pPath)
+    activeProjectPath = pPath
   }
   return { project: activeProject, path: pPath }
 }
 
-function persistIfPath(pPath) {
-  if (pPath && activeProject) {
-    ops.saveProject(activeProject, pPath)
+function persistIfPath(project, pPath) {
+  if (pPath) {
+    ops.saveProject(project, pPath)
   }
 }
 
@@ -470,7 +469,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           isSubcomponent: args.isSubcomponent,
           manualLengthM: args.manualLengthM
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -519,7 +518,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           computedQuantity: args.computedQuantity,
           itemEditorType: args.itemEditorType
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -549,7 +548,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           cells: args.cells,
           finalCell: args.finalCell
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -567,7 +566,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           itemIds: args.itemIds,
           sharedSheetName: args.sharedSheetName
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -590,7 +589,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           column: args.column,
           docOffset: args.docOffset
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -612,7 +611,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           pageSize: args.pageSize,
           orientation: args.orientation
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -636,7 +635,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           conveyanceClass: args.conveyanceClass,
           isAvgLead: args.isAvgLead
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         return {
           content: [{
             type: 'text',
@@ -731,7 +730,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           rate: args.rate,
           lead: args.lead
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         const computedRate = res.definition.rate ?? res.breakdown?.ratePerUnit ?? 0
         return {
           content: [{
@@ -763,7 +762,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           removeLines: args.removeLines,
           replaceSections: args.replaceSections
         })
-        persistIfPath(pPath)
+        persistIfPath(project, pPath)
         const computedRate = res.definition.rate ?? res.breakdown?.ratePerUnit ?? 0
         return {
           content: [{

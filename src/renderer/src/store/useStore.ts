@@ -621,6 +621,7 @@ interface StoreState {
   project: EestimateProject | null
   filePath: string | null
   dirty: boolean
+  saveError: string | null
   selectedId: string | null
   renamingId: string | null
   expanded: Record<string, boolean>
@@ -1013,6 +1014,7 @@ export const useStore = create<StoreState>((set, get) => {
     project: null,
     filePath: null,
     dirty: false,
+    saveError: null,
     selectedId: null,
     renamingId: null,
     expanded: {},
@@ -1068,6 +1070,7 @@ export const useStore = create<StoreState>((set, get) => {
         project: draft,
         filePath: null,
         dirty: false,
+        saveError: null,
         selectedId: draft.root.id,
         expanded: { [draft.root.id]: true },
         past: [],
@@ -1125,6 +1128,7 @@ export const useStore = create<StoreState>((set, get) => {
         selectedId: session?.selectedId ?? data.root.id,
         expanded: session?.expanded ?? { [data.root.id]: true },
         dirty: false,
+        saveError: null,
         past: [],
         future: [],
         addStructure: { open: false, kind: 'component', parentId: null },
@@ -1157,6 +1161,7 @@ export const useStore = create<StoreState>((set, get) => {
         selectedId: session.selectedId,
         expanded: session.expanded,
         dirty: false,
+        saveError: null,
         past: [],
         future: [],
         addStructure: { open: false, kind: 'component', parentId: null },
@@ -1170,6 +1175,8 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     saveProject: async (options) => {
+      const requestedProjectId = get().project?.id
+      const requestedPath = get().filePath
       if (!options?.background && hasPendingGridCraftEdits()) await flushGridCraftEditor()
       const queued = projectSaveChain.then(async () => {
         const { project, filePath } = get()
@@ -1177,20 +1184,36 @@ export const useStore = create<StoreState>((set, get) => {
           if (options?.requireSaved) throw new Error('No project is open.')
           return
         }
-        const res = await window.api.project.save(
-          compactProjectForSave(ensureProjectHasCoverEmblem(project)),
-          filePath,
-          project.meta.name || 'Project'
-        )
-        if (res.canceled) {
-          if (options?.requireSaved) throw new Error('Saving was canceled. The template is still unsaved on disk.')
+        if (project.id !== requestedProjectId || filePath !== requestedPath) {
+          if (options?.requireSaved) throw new Error('The active project changed before it could be saved.')
           return
         }
-        const savedPath = res.path ?? filePath
-        set((state) => ({
+        let savedPath: string | null
+        try {
+          const res = await window.api.project.save(
+            compactProjectForSave(ensureProjectHasCoverEmblem(project)),
+            filePath,
+            project.meta.name || 'Project'
+          )
+          if (res.canceled) {
+            if (filePath || options?.requireSaved) throw new Error('Saving was canceled.')
+            return
+          }
+          savedPath = res.path ?? filePath
+        } catch (error) {
+          const current = get()
+          if (filePath && current.project?.id === project.id && current.filePath === filePath) {
+            set({ saveError: error instanceof Error ? error.message : String(error) })
+          }
+          throw error
+        }
+        const current = get()
+        if (current.project?.id !== project.id || current.filePath !== filePath) return
+        set({
           filePath: savedPath,
-          dirty: state.project?.updatedAt === project.updatedAt ? false : state.dirty
-        }))
+          dirty: current.project === project ? false : current.dirty,
+          saveError: null
+        })
         if (savedPath) localStorage.setItem(LAST_PROJECT_KEY, savedPath)
         void get().loadRecent()
       })
@@ -1199,19 +1222,24 @@ export const useStore = create<StoreState>((set, get) => {
     },
 
     saveProjectAs: async () => {
+      const { project: requestedProject, filePath } = get()
+      if (!requestedProject) return
       if (hasPendingGridCraftEdits()) await flushGridCraftEditor()
-      const { project } = get()
-      if (!project) return
+      const { project, filePath: currentPath } = get()
+      if (!project || project.id !== requestedProject.id || currentPath !== filePath) return
       const res = await window.api.project.saveAs(
         compactProjectForSave(ensureProjectHasCoverEmblem(project)),
         project.meta.name || 'Project'
       )
       if (res.canceled) return
+      const current = get()
+      if (current.project?.id !== project.id || current.filePath !== filePath) return
       const savedPath = res.path ?? null
-      set((state) => ({
+      set({
         filePath: savedPath,
-        dirty: state.project?.updatedAt === project.updatedAt ? false : state.dirty
-      }))
+        dirty: current.project === project ? false : current.dirty,
+        saveError: null
+      })
       if (savedPath) localStorage.setItem(LAST_PROJECT_KEY, savedPath)
       void get().loadRecent()
     },
@@ -1223,6 +1251,7 @@ export const useStore = create<StoreState>((set, get) => {
         project: null,
         filePath: null,
         dirty: false,
+        saveError: null,
         selectedId: null,
         expanded: {},
         past: [],

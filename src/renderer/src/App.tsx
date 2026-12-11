@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { persistProjectSession, useStore } from "./store/useStore";
 import TitleBar from "./components/TitleBar";
 import ActivityBar from "./components/ActivityBar";
@@ -52,23 +52,44 @@ function UnsavedProjectNotice(): JSX.Element | null {
  * rerender TitleBar, sidebars, WorkArea and all open dashboard content before
  * the browser could deliver the next keyboard event.
  */
-function ProjectAutosaveController(): null {
-  const projectRevision = useStore((state) => state.project?.updatedAt ?? null);
+function ProjectAutosaveController(): JSX.Element | null {
+  const projectRevision = useStore((state) => state.project);
   const filePath = useStore((state) => state.filePath);
   const dirty = useStore((state) => state.dirty);
+  const saveError = useStore((state) => state.saveError);
+  const showNotice = useStore((state) => state.view !== "home");
+  const saveProject = useStore((state) => state.saveProject);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     if (!projectRevision || !filePath || !dirty) return;
     const handle = window.setTimeout(() => {
-      void useStore
-        .getState()
-        .saveProject({ background: true })
-        .catch(() => undefined);
+      void saveProject({ background: true }).catch(() => undefined);
     }, 1200);
     return () => window.clearTimeout(handle);
-  }, [projectRevision, filePath, dirty]);
+  }, [projectRevision, filePath, dirty, saveProject]);
 
-  return null;
+  if (!showNotice || !filePath || !dirty || saveError === null) return null;
+  return (
+    <div className="unsaved-project-notice">
+      <span role="alert">
+        <strong>Autosave failed. Your changes are still unsaved.</strong>{" "}
+        {saveError}
+      </span>
+      <button
+        className="btn"
+        disabled={retrying}
+        onClick={() => {
+          setRetrying(true);
+          void saveProject()
+            .catch(() => undefined)
+            .finally(() => setRetrying(false));
+        }}
+      >
+        {retrying ? "Saving…" : "Retry save"}
+      </button>
+    </div>
+  );
 }
 
 /** Refresh opted-in project DATA whenever its year, zone or source selection changes. */
@@ -169,10 +190,10 @@ export default function App(): JSX.Element {
 
   return (
     <div className="app">
-      <ProjectAutosaveController />
       <RetiredDefaultDataController />
       <TimelyDataController />
       <TitleBar />
+      <ProjectAutosaveController />
       {showShell && <UnsavedProjectNotice />}
       <div className="app-body">
         {showShell && <ActivityBar />}
