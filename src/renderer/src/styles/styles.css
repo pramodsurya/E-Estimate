@@ -1227,6 +1227,13 @@ textarea {
 .tree {
   padding: 2px 0 12px;
 }
+.project-explorer-rows {
+  position: relative;
+}
+.project-explorer-virtual-row {
+  position: absolute;
+  inset-inline: 0;
+}
 .tree-row {
   display: flex;
   align-items: center;
@@ -1309,7 +1316,8 @@ textarea {
   align-items: center;
   gap: 1px;
 }
-.tree-row:hover .node-actions {
+.tree-row:hover .node-actions,
+.project-explorer-viewport .tree-row:focus-within .node-actions {
   display: flex;
 }
 .node-iconbtn {

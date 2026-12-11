@@ -1,33 +1,122 @@
-import { useEffect, useRef, useState, useOptimistic, useTransition } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useOptimistic, useTransition } from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, FolderOpen, Pencil, Plus, Ruler, Trash2 } from 'lucide-react'
 import { useStore } from '../../store/useStore'
 import type { ProjectNode } from '../../types/project'
-import { canMoveNode, isComponentLike } from '../../lib/tree'
-import { guideWallDetailId } from '../../lib/guideWall'
-import { bundDetailId } from '../../lib/bund'
-import { canalDetailId } from '../../lib/canal'
-import { slrbDetailId } from '../../lib/slrb'
+import { isComponentLike } from '../../lib/tree'
+import {
+  buildExplorerRows,
+  EXPLORER_ROW_HEIGHT,
+  explorerRowWindow,
+  type ExplorerNodeRow,
+  type ExplorerSharedRow
+} from '../../lib/explorerRows'
+import { useTutorial } from '../../tutorial/useTutorial'
 import { NodeIcon, isRenamable, nodeDisplayName } from '../nodeVisual'
+
+export function ProjectExplorerTree({ root }: { root: ProjectNode }): JSX.Element {
+  const expanded = useStore((state) => state.expanded)
+  const renamingId = useStore((state) => state.renamingId)
+  const inTutorial = useTutorial((state) => state.phase === 'running')
+  const [collapsedSharedSheets, setCollapsedSharedSheets] = useState<ReadonlySet<string>>(() => new Set())
+  const [focusedRowId, setFocusedRowId] = useState<string | null>(null)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(0)
+  const viewport = useRef<HTMLDivElement>(null)
+  const rows = useMemo(
+    () => buildExplorerRows(root, expanded, collapsedSharedSheets),
+    [root, expanded, collapsedSharedSheets]
+  )
+  const indexById = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows])
+  // The tutorial can scroll to any row referenced by a lesson's selector.
+  const virtualized = rows.length > 200 && !inTutorial
+  const { start, end } = virtualized
+    ? explorerRowWindow(rows.length, scrollTop, viewportHeight)
+    : { start: 0, end: rows.length }
+
+  useLayoutEffect(() => {
+    const panel = viewport.current
+    if (!panel) return
+    const measure = (): void => setViewportHeight(panel.clientHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [])
+
+  const renderedIndices = new Set<number>()
+  for (let index = start; index < end; index += 1) renderedIndices.add(index)
+  if (virtualized) {
+    // A focused button or rename input keeps its DOM node when scrolled away.
+    for (const id of [focusedRowId, renamingId]) {
+      const index = id === null ? undefined : indexById.get(id)
+      if (index !== undefined) renderedIndices.add(index)
+    }
+  }
+
+  return (
+    <div
+      ref={viewport}
+      className="panel-body project-explorer-viewport"
+      tabIndex={virtualized ? 0 : undefined}
+      role="region"
+      aria-label="Project Explorer"
+      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+    >
+      <div className="tree explorer-tree">
+        <div
+          className="project-explorer-rows"
+          style={virtualized ? { height: rows.length * EXPLORER_ROW_HEIGHT } : undefined}
+        >
+          {[...renderedIndices].sort((a, b) => a - b).map((index) => {
+            const row = rows[index]
+            return (
+              <div
+                key={row.id}
+                className={virtualized ? 'project-explorer-virtual-row' : undefined}
+                style={virtualized ? { top: index * EXPLORER_ROW_HEIGHT } : undefined}
+                onFocus={() => setFocusedRowId(row.id)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    setFocusedRowId((id) => id === row.id ? null : id)
+                  }
+                }}
+              >
+                {row.kind === 'node' ? (
+                  <TreeNode row={row} />
+                ) : row.kind === 'detail' ? (
+                  <TemplateDetailRow detailId={row.id} depth={row.depth} />
+                ) : (
+                  <SharedSheetTreeGroup
+                    row={row}
+                    onToggle={() => setCollapsedSharedSheets((current) => {
+                      const next = new Set(current)
+                      if (row.open) next.add(row.id)
+                      else next.delete(row.id)
+                      return next
+                    })}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 // The React Compiler memoizes this component. A React.memo wrapper here
 // tripped a compiler invariant ("Expected a node for all identifiers"), so
 // memoization is left to the compiler.
-function TreeNode({
-  node,
-  depth
-}: {
-  node: ProjectNode
-  depth: number
-}): JSX.Element {
+function TreeNode({ row }: { row: ExplorerNodeRow }): JSX.Element {
+  const { node, depth, hasChildren, open, canUp, canDown } = row
   const selected = useStore((s) => s.selectedId === node.id)
   const renaming = useStore((s) => s.renamingId === node.id)
-  const expandedFlag = useStore((s) => s.expanded[node.id])
-  const root = useStore((s) => s.project?.root)
   const select = useStore((s) => s.select)
   const beginRename = useStore((s) => s.beginRename)
   const cancelRename = useStore((s) => s.cancelRename)
   const renameNode = useStore((s) => s.renameNode)
-  const toggleExpand = useStore((s) => s.toggleExpand)
+  const setExpanded = useStore((s) => s.setExpanded)
   const moveNodeUp = useStore((s) => s.moveNodeUp)
   const moveNodeDown = useStore((s) => s.moveNodeDown)
   const deleteNode = useStore((s) => s.deleteNode)
@@ -35,32 +124,6 @@ function TreeNode({
   const openAddItem = useStore((s) => s.openAddItem)
   const openSettings = useStore((s) => s.openSettings)
 
-  // Template-generated items (e.g. the Guide Wall CCDW items) are driven by the
-  // component's Detailed dashboard, so they are not shown as tree nodes.
-  const visibleChildren = node.children.filter((child) => !child.templateGenerated)
-  const sharedGroups = new Map<string, ProjectNode[]>()
-  for (const child of visibleChildren) {
-    if (child.kind !== 'item' || !child.sharedSheetId) continue
-    const members = sharedGroups.get(child.sharedSheetId) ?? []
-    members.push(child)
-    sharedGroups.set(child.sharedSheetId, members)
-  }
-  const renderedGroups = new Set<string>()
-  const childRows = visibleChildren.flatMap((child) => {
-    const id = child.kind === 'item' ? child.sharedSheetId : undefined
-    const members = id ? sharedGroups.get(id) : undefined
-    if (!id || !members || members.length < 2) return [<TreeNode key={child.id} node={child} depth={depth + 1} />]
-    if (renderedGroups.has(id)) return []
-    renderedGroups.add(id)
-    return [<SharedSheetTreeGroup key={`shared:${id}`} members={members} depth={depth + 1} />]
-  })
-  // Template components always carry a synthetic "Detailed" row.
-  const isTemplate =
-    node.templateId === 'guide-wall' ||
-    node.templateId === 'bund' ||
-    node.templateId === 'canal' || node.templateId === 'slrb'
-  const hasChildren = visibleChildren.length > 0 || isTemplate
-  const isOpen = expandedFlag ?? (node.kind === 'title' || isTemplate)
   const renamable = isRenamable(node)
   const displayName = nodeDisplayName(node)
   const [, startTransition] = useTransition()
@@ -73,9 +136,6 @@ function TreeNode({
   // Only ordinary rows can be reordered; the arrows show on hover like the rest
   // of the row actions and are greyed out when there is no neighbour to swap.
   const reorderable = node.kind !== 'title' && !pinnedPage && !node.templateGenerated
-  const canUp = reorderable && Boolean(root && canMoveNode(root, node.id, 'up'))
-  const canDown = reorderable && Boolean(root && canMoveNode(root, node.id, 'down'))
-
   return (
     <>
       <div
@@ -98,10 +158,10 @@ function TreeNode({
           className="twisty"
           onClick={(e) => {
             e.stopPropagation()
-            if (hasChildren) toggleExpand(node.id)
+            if (hasChildren) setExpanded(node.id, !open)
           }}
         >
-          {hasChildren ? isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} /> : null}
+          {hasChildren ? open ? <ChevronDown size={14} /> : <ChevronRight size={14} /> : null}
         </span>
         <span className="node-icon">
           <NodeIcon node={node} />
@@ -241,27 +301,12 @@ function TreeNode({
           </span>
         )}
       </div>
-      {isOpen && isTemplate && (
-        <TemplateDetailRow
-          detailId={
-            node.templateId === 'slrb' ? slrbDetailId(node.id) : node.templateId === 'bund'
-              ? bundDetailId(node.id)
-              : node.templateId === 'canal'
-                ? canalDetailId(node.id)
-                : guideWallDetailId(node.id)
-          }
-          depth={depth + 1}
-        />
-      )}
-      {isOpen && childRows}
     </>
   )
 }
 
-export default TreeNode
-
-function SharedSheetTreeGroup({ members, depth }: { members: ProjectNode[]; depth: number }): JSX.Element {
-  const [open, setOpen] = useState(true)
+function SharedSheetTreeGroup({ row, onToggle }: { row: ExplorerSharedRow; onToggle: () => void }): JSX.Element {
+  const { members, depth, open } = row
   const selectedId = useStore((state) => state.selectedId)
   const select = useStore((state) => state.select)
   const selectedMember = members.find((member) => member.id === selectedId)
@@ -274,13 +319,12 @@ function SharedSheetTreeGroup({ members, depth }: { members: ProjectNode[]; dept
         style={{ paddingLeft: 6 + depth * 12 }}
         onClick={() => select(selectedMember?.id ?? members[0]!.id)}
       >
-        <span className="twisty" onClick={(event) => { event.stopPropagation(); setOpen(!open) }}>
+        <span className="twisty" onClick={(event) => { event.stopPropagation(); onToggle() }}>
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
         <span className="node-icon"><FolderOpen size={15} color="var(--component)" /></span>
         <span className="node-label" title={`${members.length} items use one spreadsheet`}>{name} ({members.length})</span>
       </div>
-      {open && members.map((member) => <TreeNode key={member.id} node={member} depth={depth + 1} />)}
     </>
   )
 }

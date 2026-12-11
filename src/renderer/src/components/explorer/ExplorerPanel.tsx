@@ -3,7 +3,7 @@ import { useStore } from '../../store/useStore'
 import { memberLeadStatus, useClusterStore } from '../../store/useClusterStore'
 import type { LoadedMember } from '../../store/useClusterStore'
 import ClusterMark from '../tutorial/ClusterMark'
-import TreeNode from './TreeNode'
+import { ProjectExplorerTree } from './TreeNode'
 
 function ClusterMemberRow({ member, depth }: { member: LoadedMember; depth: number }): JSX.Element {
   const readiness = memberLeadStatus(member)
@@ -132,14 +132,14 @@ function ClusterExplorer(): JSX.Element {
 }
 
 export default function ExplorerPanel(): JSX.Element | null {
-  const project = useStore((s) => s.project)
+  const root = useStore((s) => s.project?.root)
   const view = useStore((s) => s.view)
   const cluster = useClusterStore((s) => s.cluster)
   const openAddPage = useStore((s) => s.openAddPage)
   const addComponent = useStore((s) => s.addComponent)
 
   if (view === 'cluster' && cluster) return <ClusterExplorer />
-  if (!project) return null
+  if (!root) return null
 
   return (
     <>
@@ -149,7 +149,7 @@ export default function ExplorerPanel(): JSX.Element | null {
           <button
             className="panel-iconbtn"
             title="Add Page"
-            onClick={() => openAddPage(project.root.id)}
+            onClick={() => openAddPage(root.id)}
           >
             <FilePlus size={15} />
           </button>
@@ -158,11 +158,7 @@ export default function ExplorerPanel(): JSX.Element | null {
           </button>
         </div>
       </div>
-      <div className="panel-body">
-        <div className="tree explorer-tree">
-          <TreeNode node={project.root} depth={0} />
-        </div>
-      </div>
+      <ProjectExplorerTree key={root.id} root={root} />
     </>
   )
 }

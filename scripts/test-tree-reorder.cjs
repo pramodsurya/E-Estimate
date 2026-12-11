@@ -207,3 +207,35 @@ const removedDuplicate = removeNode(duplicateTree, 'duplicate')
 assert.deepEqual(removedDuplicate.children, [duplicateTree.children[0]])
 
 console.log('tree edits and reorder: all assertions passed')
+
+const { buildExplorerRows, EXPLORER_ROW_HEIGHT, explorerRowWindow } = require('./mcp/ts-loader.cjs')
+  .loadTs('src/renderer/src/lib/explorerRows.ts')
+const groupedTree = node('root', 'title', [
+  intro,
+  node('comp', 'component', [
+    generated,
+    node('a1', 'item', [], { sharedSheetId: 'measurements' }),
+    node('ordinary', 'item'),
+    node('a2', 'item', [], { sharedSheetId: 'measurements' })
+  ])
+])
+const visibleRows = buildExplorerRows(groupedTree, { comp: true }, new Set())
+const group = visibleRows.find((row) => row.kind === 'shared')
+assert.deepEqual(visibleRows.map((row) => row.id), [
+  'root', 'p', 'comp', group.id, 'a1', 'a2', 'ordinary'
+])
+assert.equal(visibleRows.find((row) => row.id === 'comp').canUp, false)
+assert.ok(visibleRows.find((row) => row.id === 'a2').canUp)
+assert.deepEqual(
+  buildExplorerRows(groupedTree, { comp: true }, new Set([group.id])).map((row) => row.id),
+  ['root', 'p', 'comp', group.id, 'ordinary']
+)
+assert.deepEqual(buildExplorerRows(groupedTree, {}, new Set()).map((row) => row.id), ['root', 'p', 'comp'])
+
+const visibleHeight = 25 * EXPLORER_ROW_HEIGHT
+const longWindow = explorerRowWindow(5_000, 2_000 * EXPLORER_ROW_HEIGHT, visibleHeight)
+assert.ok(longWindow.start <= 2_000 && longWindow.end >= 2_025)
+assert.ok(longWindow.end - longWindow.start < 50, 'a large Explorer mounts only the viewport and overscan')
+assert.equal(explorerRowWindow(5_000, 4_975 * EXPLORER_ROW_HEIGHT, visibleHeight).end, 5_000)
+assert.deepEqual(explorerRowWindow(7, 4_975 * EXPLORER_ROW_HEIGHT, visibleHeight), { start: 0, end: 7 })
+console.log('explorer rows: groups, move eligibility, and large viewport windows passed')
